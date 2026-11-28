@@ -4,16 +4,18 @@ import WidgetKit
 struct Entry: TimelineEntry {
     let date: Date
     let snap: Snapshot?
-    /// Only the entry built at read time may judge staleness: later entries
-    /// reuse that read, and the helper has rewritten the file since.
-    var current = true
+    /// Judged once, when the file was read. Later entries reuse that read, so
+    /// they carry its verdict rather than re-judging old timestamps against a
+    /// later clock (which would warn while the helper is healthy).
+    var stale = false
 }
 
 struct Provider: TimelineProvider {
     func placeholder(in context: Context) -> Entry { Entry(date: Date(), snap: nil) }
 
     func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
-        completion(Entry(date: Date(), snap: Snapshot.load()))
+        let snap = Snapshot.load()
+        completion(Entry(date: Date(), snap: snap, stale: snap?.isStale(at: Date()) ?? false))
     }
 
     /// One entry now and one just after each upcoming :20/:50 window, so the
@@ -21,11 +23,12 @@ struct Provider: TimelineProvider {
     func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
         let now = Date()
         let snap = Snapshot.load()
-        var entries = [Entry(date: now, snap: snap)]
+        let stale = snap?.isStale(at: now) ?? false
+        var entries = [Entry(date: now, snap: snap, stale: stale)]
         let horizon = now.addingTimeInterval(12 * 3600)
         for w in snap?.windows ?? [] {
             let d = Date(timeIntervalSince1970: TimeInterval(w + 1))
-            if d > now && d < horizon { entries.append(Entry(date: d, snap: snap, current: false)) }
+            if d > now && d < horizon { entries.append(Entry(date: d, snap: snap, stale: stale)) }
             if entries.count >= 13 { break }
         }
         // Ask again when the entries run out, or in an hour at most so a
@@ -55,7 +58,7 @@ struct Header: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
             Text("GTG").font(.headline.weight(.bold))
-            if entry.current, let s = entry.snap, s.isStale(at: entry.date) {
+            if entry.stale {
                 Image(systemName: "wifi.exclamationmark").font(.caption2).foregroundStyle(.orange)
             }
             Spacer()

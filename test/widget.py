@@ -146,6 +146,11 @@ res = snap.build(at("2026-11-28 16:00"), got, [], None, 0, at("2026-11-28 18:00"
 is_("hub says not paused: a stale local mirror does not hold the window", hm(res["next_window"]), "2026-11-28 16:20")
 nost = snap.build(at("2026-11-28 16:00"), {}, ["status: URLError"], None, 0, at("2026-11-28 18:00"), 9, 21, 2400)
 is_("status unreachable: the local mirror's pause still counts", hm(nost["next_window"]), "2026-11-28 18:20")
+try:
+    snap.parse_section("status", {"ok": True, "output": ""})
+    is_("an empty status is rejected, not read as a resume", "accepted", "raised")
+except ValueError:
+    is_("an empty status is rejected, not read as a resume", "raised", "raised")
 print("== malformed hub replies keep the last good section ==")
 for name, body in [("null output", {"ok": True, "output": None}), ("not ok", {"ok": False, "output": ""}),
                    ("not a dict", ["x"])]:

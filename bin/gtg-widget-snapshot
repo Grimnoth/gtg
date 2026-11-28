@@ -260,7 +260,12 @@ def parse_section(key, body):
         if not days and body["output"].strip() != "nothing logged yet":
             raise ValueError("no days")
         return days
-    return parse_status(body["output"])
+    status = parse_status(body["output"])
+    # A status with neither line is not a status: treating it as one would
+    # read as "not paused" and clear a real pause.
+    if status["where"] is None and status["pick"] is None:
+        raise ValueError("unrecognized status")
+    return status
 
 
 def fetch(base, token, opener=None):
