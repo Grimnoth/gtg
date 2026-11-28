@@ -9,14 +9,14 @@ struct Snapshot: Decodable {
     struct SetRow: Decodable, Hashable {
         let time: String; let text: String; let skipped: Bool
         init(from d: Decoder) throws {
-            let c = try d.container(keyedBy: K.self)
+            let c = try d.container(keyedBy: JKey.self)
             time = c.str("time"); text = c.str("text"); skipped = c.bool("skipped")
         }
     }
     struct Cell: Decodable, Hashable {
         let hour: Int; let mark: String
         init(from d: Decoder) throws {
-            let c = try d.container(keyedBy: K.self)
+            let c = try d.container(keyedBy: JKey.self)
             hour = c.int("hour"); mark = c.str("mark")
         }
     }
@@ -24,7 +24,7 @@ struct Snapshot: Decodable {
         var sets = 0, hoursHit = 0, hoursSoFar = 0
         init() {}
         init(from d: Decoder) throws {
-            let c = try d.container(keyedBy: K.self)
+            let c = try d.container(keyedBy: JKey.self)
             sets = c.int("sets"); hoursHit = c.int("hours_hit"); hoursSoFar = c.int("hours_so_far")
         }
     }
@@ -32,21 +32,21 @@ struct Snapshot: Decodable {
         var sets: [SetRow] = [], strip: [Cell] = [], tally = Tally()
         init() {}
         init(from d: Decoder) throws {
-            let c = try d.container(keyedBy: K.self)
+            let c = try d.container(keyedBy: JKey.self)
             sets = c.list("sets"); strip = c.list("strip")
-            tally = (try? c.decodeIfPresent(Tally.self, forKey: K("tally"))) ?? Tally()
+            tally = (try? c.decodeIfPresent(Tally.self, forKey: JKey("tally"))) ?? Tally()
         }
     }
     struct Day: Decodable, Hashable {
         let date: String; let count: Int
         init(from d: Decoder) throws {
-            let c = try d.container(keyedBy: K.self)
+            let c = try d.container(keyedBy: JKey.self)
             date = c.str("date"); count = c.int("count")
         }
     }
     struct Plan: Decodable {
         let text: String
-        init(from d: Decoder) throws { text = try d.container(keyedBy: K.self).str("text") }
+        init(from d: Decoder) throws { text = try d.container(keyedBy: JKey.self).str("text") }
     }
 
     let version: Int
@@ -62,19 +62,19 @@ struct Snapshot: Decodable {
     let pausedUntil: Int?
 
     init(from d: Decoder) throws {
-        let c = try d.container(keyedBy: K.self)
+        let c = try d.container(keyedBy: JKey.self)
         version = c.int("version")
         generatedAt = c.int("generated_at")
         hubOK = c.bool("hub_ok")
-        dataAt = try? c.decodeIfPresent(Int.self, forKey: K("data_at"))
-        today = (try? c.decodeIfPresent(Today.self, forKey: K("today"))) ?? Today()
+        dataAt = try? c.decodeIfPresent(Int.self, forKey: JKey("data_at"))
+        today = (try? c.decodeIfPresent(Today.self, forKey: JKey("today"))) ?? Today()
         week = c.list("week")
-        pick = try? c.decodeIfPresent(String.self, forKey: K("pick"))
-        paused = try? c.decodeIfPresent(String.self, forKey: K("paused"))
-        planNext = try? c.decodeIfPresent(Plan.self, forKey: K("plan_next"))
-        windows = (try? c.decodeIfPresent([Int].self, forKey: K("windows"))) ?? []
-        let rules = try? c.nestedContainer(keyedBy: K.self, forKey: K("rules"))
-        pausedUntil = rules.flatMap { (try? $0.decodeIfPresent(Int.self, forKey: K("paused_until"))) ?? nil }
+        pick = try? c.decodeIfPresent(String.self, forKey: JKey("pick"))
+        paused = try? c.decodeIfPresent(String.self, forKey: JKey("paused"))
+        planNext = try? c.decodeIfPresent(Plan.self, forKey: JKey("plan_next"))
+        windows = (try? c.decodeIfPresent([Int].self, forKey: JKey("windows"))) ?? []
+        let rules = try? c.nestedContainer(keyedBy: JKey.self, forKey: JKey("rules"))
+        pausedUntil = rules.flatMap { (try? $0.decodeIfPresent(Int.self, forKey: JKey("paused_until"))) ?? nil }
     }
 
     /// The hub's pause text, only while the pause still holds at `date`.
@@ -119,7 +119,7 @@ struct Snapshot: Decodable {
     }
 }
 
-struct K: CodingKey {
+struct JKey: CodingKey {
     let stringValue: String
     var intValue: Int? { nil }
     init(_ s: String) { stringValue = s }
@@ -127,13 +127,13 @@ struct K: CodingKey {
     init?(intValue: Int) { nil }
 }
 
-extension KeyedDecodingContainer where Key == K {
-    func str(_ k: String) -> String { ((try? decodeIfPresent(String.self, forKey: K(k))) ?? nil) ?? "" }
-    func int(_ k: String) -> Int { ((try? decodeIfPresent(Int.self, forKey: K(k))) ?? nil) ?? 0 }
-    func bool(_ k: String) -> Bool { ((try? decodeIfPresent(Bool.self, forKey: K(k))) ?? nil) ?? false }
+extension KeyedDecodingContainer where Key == JKey {
+    func str(_ k: String) -> String { ((try? decodeIfPresent(String.self, forKey: JKey(k))) ?? nil) ?? "" }
+    func int(_ k: String) -> Int { ((try? decodeIfPresent(Int.self, forKey: JKey(k))) ?? nil) ?? 0 }
+    func bool(_ k: String) -> Bool { ((try? decodeIfPresent(Bool.self, forKey: JKey(k))) ?? nil) ?? false }
     func list<T: Decodable>(_ k: String) -> [T] {
         // Element by element, so one bad row does not empty the list.
-        guard var u = try? nestedUnkeyedContainer(forKey: K(k)) else { return [] }
+        guard var u = try? nestedUnkeyedContainer(forKey: JKey(k)) else { return [] }
         var out: [T] = []
         while !u.isAtEnd {
             if let v = try? u.decode(T.self) { out.append(v) } else { _ = try? u.decode(Skip.self) }
