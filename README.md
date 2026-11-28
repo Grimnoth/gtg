@@ -699,6 +699,44 @@ name: an explicit `xN`, a leading count, a weight, or a duration. A trailing
 bare number stays put, so `Zone 2` keeps both its words instead of becoming
 movement `Zone` with 2 reps.
 
+## The desktop widget
+
+A WidgetKit widget, medium or large, that sits on the desktop beside the
+Clock widget: when the next nudge can come, the suggested set, today's sets,
+the waking-hours strip, the tally and the week.
+
+```
+GTG                    next ~5:20
+suggested: ring crunches x12
+14:20  peloton walking 20 min          <- large only
+. . . . . # . . . - - -                <- 09..20
+3 sets · 1/9h            ▁▅   ▁▂      <- the last 7 days
+```
+
+The widget is sandboxed and holds no token. `bin/gtg-widget-snapshot` does
+the reading -- four hub GETs (`summary` today, week and status, and
+`plan/next`), never `/api/route` -- and writes
+`~/.local/state/gtg/widget/snapshot.json`. The widget's only file access is a
+read-only exception for that one directory, which is why it needs no App Group
+and builds with ad-hoc signing.
+
+"Next" is the nudge's own rule, not a guess: launchd fires at :20 and :50,
+only inside `WAKE_START`..`WAKE_END` (end exclusive), and not within
+`DEBOUNCE_SECS` of `last-nudge`. The helper reads `DEBOUNCE_SECS` out of
+`gtg-lib.sh` so the two cannot drift, and hands the widget the upcoming
+candidate times; the widget's timeline has an entry just after each one. It is
+the earliest a nudge *could* show -- a meeting, recording or the phone can
+still take that slot.
+
+`com.grimnoth.gtg.widget` runs the helper every five minutes and the widget
+is only reloaded (`GTG.app --reload-widgets`) when the snapshot changed. If
+the hub is unreachable the last good data stays up, with a small warning once
+it is twenty minutes old.
+
+Build: `cd widget && xcodebuild -project GTG.xcodeproj -target GTG
+-configuration Release SYMROOT="$PWD/build" build`. Install is manual -- see
+the steps in the PR.
+
 ## Tests
 
 ```sh

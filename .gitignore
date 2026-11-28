@@ -4,3 +4,8 @@ bin/gtg-listen
 
 __pycache__/
 *.pyc
+
+# Desktop widget build output (xcodebuild SYMROOT).
+widget/build/
+xcuserdata/
+*.xcuserstate

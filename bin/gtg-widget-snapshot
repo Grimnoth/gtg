@@ -1,0 +1,340 @@
+#!/usr/bin/python3
+"""gtg-widget-snapshot -- write the JSON the GTG desktop widget draws.
+
+The widget is sandboxed and never sees the hub token. This helper does the
+reading: four hub GETs (summary today / week / status and plan/next) plus the
+local nudge stamp, and it writes one file the widget may read:
+
+    ~/.local/state/gtg/widget/snapshot.json
+
+It only ever GETs. It never calls /api/route: routing claims a slot, and a
+widget that claimed slots would change what the nudge does.
+
+The next-window rule is the nudge's own: launchd fires at :20 and :50, a fire
+only happens inside WAKE_START (inclusive) .. WAKE_END (exclusive), and not
+within DEBOUNCE_SECS of the last shown nudge. DEBOUNCE_SECS is read out of
+gtg-lib.sh so the two cannot drift apart. The widget gets the list of upcoming
+candidate times and picks the first one after each timeline entry.
+
+Usage: gtg-widget-snapshot [--print] [--no-reload]
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from datetime import datetime, timedelta
+
+VERSION = 1
+HERE = os.path.dirname(os.path.realpath(__file__))
+HOME = os.path.expanduser("~")
+CONF_DIR = os.environ.get("GTG_CONF_DIR") or os.path.join(HOME, ".config/gtg")
+STATE_DIR = os.environ.get("GTG_STATE_DIR") or os.path.join(HOME, ".local/state/gtg")
+OUT_DIR = os.path.join(STATE_DIR, "widget")
+OUT = os.path.join(OUT_DIR, "snapshot.json")
+HOST_APP = os.environ.get("GTG_WIDGET_APP") or "/Applications/GTG.app"
+SLOT_MINUTES = (20, 50)
+WINDOW_COUNT = 24
+VOLATILE = ("generated_at", "next_window", "data_at")
+
+
+def cfg(name, default=None):
+    try:
+        with open(os.path.join(CONF_DIR, "plan.txt"), encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith(name + "="):
+                    return line[len(name) + 1:].strip()
+    except OSError:
+        pass
+    return default
+
+
+def as_int(raw, default):
+    try:
+        return int(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def debounce_secs():
+    try:
+        with open(os.path.join(HERE, "gtg-lib.sh"), encoding="utf-8") as fh:
+            for line in fh:
+                m = re.match(r"^DEBOUNCE_SECS=(\d+)\s*$", line)
+                if m:
+                    return int(m.group(1))
+    except OSError:
+        pass
+    return 2400
+
+
+def read_epoch(path):
+    """First tab-separated field of a file as an epoch, or 0."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            first = fh.read().split("\t", 1)[0].strip()
+    except OSError:
+        return 0
+    return int(first) if first.isdigit() else 0
+
+
+# --- parsing the hub's text summaries ---------------------------------------
+
+SET_RE = re.compile(r"^  (\d\d:\d\d)  (.*?)(  \(skipped\))?$")
+HOURS_RE = re.compile(r"^\s+(\d\d\s+)+$")
+TALLY_RE = re.compile(r"^(\d+) set\(s\)(.*) today, in (\d+) of (\d+) waking hours so far$")
+DAY_RE = re.compile(r"^(\d{4}-\d\d-\d\d)\s+#*\s+(\d+|\.)(?:\s+\((\d+) skipped\))?\s*$")
+
+
+def parse_today(text):
+    sets, strip, tally = [], [], None
+    lines = (text or "").splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        m = SET_RE.match(line)
+        if m and not HOURS_RE.match(line + " "):
+            sets.append({"time": m.group(1), "text": m.group(2).strip(),
+                         "skipped": bool(m.group(3))})
+        elif HOURS_RE.match(line + " ") and i + 1 < len(lines):
+            hours = [int(h) for h in line.split()]
+            marks = lines[i + 1].split()
+            if len(marks) == len(hours):
+                strip = [{"hour": h, "mark": k} for h, k in zip(hours, marks)]
+            i += 1
+        else:
+            t = TALLY_RE.match(line.strip())
+            if t:
+                tally = {"sets": int(t.group(1)), "hours_hit": int(t.group(3)),
+                         "hours_so_far": int(t.group(4))}
+        i += 1
+    if tally is None:
+        tally = {"sets": len(sets), "hours_hit": 0, "hours_so_far": 0}
+    return {"sets": sets, "strip": strip, "tally": tally}
+
+
+def parse_days(text):
+    days = []
+    for line in (text or "").splitlines():
+        m = DAY_RE.match(line)
+        if m:
+            days.append({"date": m.group(1),
+                         "count": 0 if m.group(2) == "." else int(m.group(2))})
+    return days
+
+
+def parse_status(text):
+    out = {"where": None, "pick": None, "paused": None}
+    for line in (text or "").splitlines():
+        for key in out:
+            if line.startswith(key + ": "):
+                out[key] = line[len(key) + 2:].strip() or None
+    return out
+
+
+def plan_suggestion(payload):
+    """The plan's next pending slot as display text, or None."""
+    if not isinstance(payload, dict) or not payload.get("slot"):
+        return None
+    slot = str(payload["slot"])
+    m = re.match(r"^\d{4}-\d\d-\d\dT(\d\d)$", slot)
+    if not m:
+        return None
+    parts = []
+    for item in payload.get("items") or []:
+        if not isinstance(item, dict) or not item.get("movement"):
+            continue
+        if isinstance(item.get("reps"), int):
+            parts.append("%s x%d" % (item["movement"], item["reps"]))
+        elif isinstance(item.get("seconds"), int):
+            parts.append("%s %ds" % (item["movement"], item["seconds"]))
+        else:
+            parts.append(str(item["movement"]))
+    return {"slot": slot, "hour": int(m.group(1)), "text": " and ".join(parts),
+            "why": payload.get("why") or "", "note": payload.get("note") or ""}
+
+
+# --- the next nudge window --------------------------------------------------
+
+def windows(now, last_nudge, wake_start, wake_end, debounce, paused_until=0,
+            count=WINDOW_COUNT):
+    """Upcoming :20/:50 fire times a nudge could actually show at, as epochs."""
+    earliest = max(now, last_nudge + debounce if last_nudge else 0, paused_until or 0)
+    start_day = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0)
+    out = []
+    for offset in range(0, 8):
+        day = start_day + timedelta(days=offset)
+        for hour in range(max(0, wake_start), min(24, wake_end)):
+            for minute in SLOT_MINUTES:
+                # Built from the calendar date, not by adding seconds, so a
+                # DST change keeps the slot on the wall-clock minute.
+                stamp = int(time.mktime((day.year, day.month, day.day, hour, minute,
+                                         0, 0, 0, -1)))
+                if stamp >= earliest:
+                    out.append(stamp)
+                    if len(out) >= count:
+                        return out
+    return out
+
+
+# --- hub --------------------------------------------------------------------
+
+def read_token():
+    try:
+        with open(os.path.join(CONF_DIR, "token"), encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def hub_get(base, path, token, timeout=8, opener=None):
+    req = urllib.request.Request(base.rstrip("/") + path, method="GET")
+    req.add_header("Authorization", "Bearer " + token)
+    with (opener or urllib.request.urlopen)(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+PATHS = {
+    "today": "/api/summary?period=today",
+    "week": "/api/summary?period=week",
+    "status": "/api/summary?period=status",
+    "plan_next": "/api/plan/next",
+}
+
+
+def fetch(base, token, opener=None):
+    got, errors = {}, []
+    for key, path in PATHS.items():
+        try:
+            body = hub_get(base, path, token, opener=opener)
+            if key != "plan_next" and not body.get("ok"):
+                raise ValueError("hub said not ok")
+            got[key] = body
+        except Exception as exc:  # one bad read must not blank the widget
+            # Never the exception text verbatim: a URL error can echo headers.
+            errors.append("%s: %s" % (key, type(exc).__name__))
+    return got, errors
+
+
+# --- assembling and writing --------------------------------------------------
+
+def build(now, got, errors, previous, last_nudge, paused_until, wake_start, wake_end,
+          debounce):
+    prev = previous if isinstance(previous, dict) and previous.get("version") == VERSION else {}
+    snap = {
+        "version": VERSION,
+        "generated_at": now,
+        "hub_ok": not errors,
+        "error": "; ".join(errors) or None,
+        "data_at": prev.get("data_at"),
+        "today": prev.get("today") or {"date": None, "sets": [], "strip": [],
+                                        "tally": {"sets": 0, "hours_hit": 0, "hours_so_far": 0}},
+        "week": prev.get("week") or [],
+        "where": prev.get("where"),
+        "pick": prev.get("pick"),
+        "paused": prev.get("paused"),
+        "plan_next": prev.get("plan_next"),
+    }
+    today_date = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
+    # Stale "today" data from yesterday is worse than none.
+    if snap["today"].get("date") != today_date:
+        snap["today"] = {"date": today_date, "sets": [], "strip": [],
+                         "tally": {"sets": 0, "hours_hit": 0, "hours_so_far": 0}}
+        snap["plan_next"] = None
+    if "today" in got:
+        snap["today"] = dict(parse_today(got["today"].get("output")), date=today_date)
+    if "week" in got:
+        snap["week"] = parse_days(got["week"].get("output"))
+    if "status" in got:
+        snap.update(parse_status(got["status"].get("output")))
+    if "plan_next" in got:
+        snap["plan_next"] = plan_suggestion(got["plan_next"])
+    if got:
+        snap["data_at"] = now
+    snap["rules"] = {"wake_start": wake_start, "wake_end": wake_end,
+                     "debounce_secs": debounce, "last_nudge": last_nudge or None,
+                     "paused_until": paused_until or None}
+    snap["windows"] = windows(now, last_nudge, wake_start, wake_end, debounce, paused_until)
+    snap["next_window"] = snap["windows"][0] if snap["windows"] else None
+    return snap
+
+
+def stable(snap):
+    return json.dumps({k: v for k, v in snap.items() if k not in VOLATILE}, sort_keys=True)
+
+
+def load_previous(path=None):
+    try:
+        with open(path or OUT, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def write_atomic(snap, path=None):
+    path = path or OUT
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".snapshot.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(snap, fh, indent=1, sort_keys=True)
+            fh.write("\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def reload_widget():
+    binary = os.path.join(HOST_APP, "Contents/MacOS/GTG")
+    if not os.access(binary, os.X_OK):
+        return "no host app"
+    try:
+        subprocess.run([binary, "--reload-widgets"], timeout=10,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return "reloaded"
+    except (OSError, subprocess.TimeoutExpired):
+        return "reload failed"
+
+
+def main(argv):
+    now = int(time.time())
+    wake_start = as_int(cfg("WAKE_START"), 9)
+    wake_end = as_int(cfg("WAKE_END"), 21)
+    debounce = debounce_secs()
+    last_nudge = read_epoch(os.path.join(STATE_DIR, "last-nudge"))
+    paused_until = read_epoch(os.path.join(STATE_DIR, "paused"))
+    if paused_until and paused_until <= now:
+        paused_until = 0
+    base = cfg("HUB_URL")
+    token = read_token()
+    if not base or not token:
+        got, errors = {}, ["no HUB_URL or token"]
+    else:
+        got, errors = fetch(base, token)
+    del token
+    previous = load_previous()
+    snap = build(now, got, errors, previous, last_nudge, paused_until, wake_start,
+                 wake_end, debounce)
+    changed = previous is None or stable(previous) != stable(snap)
+    write_atomic(snap)
+    action = "unchanged"
+    if changed:
+        action = "no reload" if "--no-reload" in argv else reload_widget()
+    if "--print" in argv:
+        json.dump(snap, sys.stdout, indent=1, sort_keys=True)
+        sys.stdout.write("\n")
+    print("%s snapshot %s, %s%s" % (datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S"),
+                                    "changed" if changed else "same", action,
+                                    "" if not errors else " (" + snap["error"] + ")"),
+          file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

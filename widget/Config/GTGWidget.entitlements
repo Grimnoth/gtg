@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- WidgetKit requires the extension to be sandboxed. -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<!-- Read-only, and only the one directory the snapshot helper writes.
+	     A temporary exception rather than an App Group: App Groups need a
+	     provisioning profile, and this builds with ad-hoc signing. -->
+	<key>com.apple.security.temporary-exception.files.home-relative-path.read-only</key>
+	<array>
+		<string>/.local/state/gtg/widget/</string>
+	</array>
+</dict>
+</plist>

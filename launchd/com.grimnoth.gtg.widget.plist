@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.grimnoth.gtg.widget</string>
+
+  <!-- Writes ~/.local/state/gtg/widget/snapshot.json for the desktop widget.
+       Four hub GETs, never /api/route. Every five minutes: a set logged from
+       the phone shows within that, and it is cheap (one python, four small
+       requests). The widget is only reloaded when the snapshot changed. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>__HOME__/src/personal/gtg/bin/gtg-widget-snapshot</string>
+  </array>
+
+  <key>StartInterval</key>
+  <integer>300</integer>
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>StandardOutPath</key>
+  <string>__HOME__/.local/state/gtg/widget/helper.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/.local/state/gtg/widget/helper.log</string>
+</dict>
+</plist>
