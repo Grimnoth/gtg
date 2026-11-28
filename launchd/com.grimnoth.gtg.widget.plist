@@ -8,7 +8,9 @@
   <!-- Writes ~/.local/state/gtg/widget/snapshot.json for the desktop widget.
        Four hub GETs, never /api/route. Every five minutes: a set logged from
        the phone shows within that, and it is cheap (one python, four small
-       requests). The widget is only reloaded when the snapshot changed. -->
+       requests). The widget is only reloaded when the snapshot changed.
+       The log sits in state/gtg, which already exists: launchd opens it
+       before the helper has had a chance to create widget/. -->
   <key>ProgramArguments</key>
   <array>
     <string>/usr/bin/python3</string>
@@ -21,8 +23,8 @@
   <true/>
 
   <key>StandardOutPath</key>
-  <string>__HOME__/.local/state/gtg/widget/helper.log</string>
+  <string>__HOME__/.local/state/gtg/widget-helper.log</string>
   <key>StandardErrorPath</key>
-  <string>__HOME__/.local/state/gtg/widget/helper.log</string>
+  <string>__HOME__/.local/state/gtg/widget-helper.log</string>
 </dict>
 </plist>

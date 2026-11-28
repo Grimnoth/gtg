@@ -94,14 +94,26 @@ is_("after hours rolls to tomorrow's 9:20", W("2026-11-28 22:10")[0], "2026-11-2
 is_("before WAKE_START: 9:20 first, never 9:00 or earlier", W("2026-11-28 06:00")[0], "2026-11-28 09:20")
 is_("a pause pushes the window past its end", [hm(e) for e in snap.windows(at("2026-11-28 16:00"), 0, 9, 21, 2400, at("2026-11-28 18:00"), 1)], ["2026-11-28 18:20"])
 is_("custom WAKE from plan.txt", W("2026-11-28 06:00", ws=7, we=8), ["2026-11-28 07:20", "2026-11-28 07:50", "2026-11-29 07:20"])
-dst = [hm(e) for e in snap.windows(at("2026-03-08 00:30"), 0, 1, 4, 2400, 0, 4)]
-is_("spring-forward keeps wall-clock :20/:50 (no 02:xx)", dst[:2], ["2026-03-08 01:20", "2026-03-08 01:50"])
+dst = [hm(e) for e in snap.windows(at("2026-03-08 00:30"), 0, 1, 4, 2400, 0, 6)]
+is_("spring-forward: no 02:xx, no duplicates, ascending", dst,
+    ["2026-03-08 01:20", "2026-03-08 01:50", "2026-03-08 03:20", "2026-03-08 03:50",
+     "2026-03-09 01:20", "2026-03-09 01:50"])
+fb = snap.windows(at("2026-11-01 00:30"), 0, 1, 2, 2400, 0, 4)
+is_("fall-back: both 01:20s and both 01:50s, in time order",
+    ([hm(e) for e in fb], fb == sorted(fb), len(set(fb))),
+    (["2026-11-01 01:20", "2026-11-01 01:50", "2026-11-01 01:20", "2026-11-01 01:50"], True, 4))
 is_("DEBOUNCE_SECS comes from gtg-lib.sh", snap.debounce_secs(), 2400)
 
+print("== pause ==")
+is_("hub pause text to epoch", hm(snap.pause_epoch("Sat 28 Nov 18:00 (sick)", at("2026-11-28 16:00"))), "2026-11-28 18:00")
+is_("year rolls over at New Year", hm(snap.pause_epoch("Fri 1 Jan 09:00", at("2026-12-31 20:00"))), "2027-01-01 09:00")
+is_("garbage is no pause", snap.pause_epoch("soon", at("2026-11-28 16:00")), 0)
+
 print("== assembling ==")
-got = {"today": {"ok": True, "output": TODAY}, "week": {"ok": True, "output": WEEK},
+RAW = {"today": {"ok": True, "output": TODAY}, "week": {"ok": True, "output": WEEK},
        "status": {"ok": True, "output": STATUS},
        "plan_next": {"ok": True, "plan": None, "slot": None, "items": [], "why": "", "note": ""}}
+got = {k: snap.parse_section(k, v) for k, v in RAW.items()}
 now = at("2026-11-28 16:28")
 s = snap.build(now, got, [], None, 0, 0, 9, 21, 2400)
 is_("snapshot fields", (s["version"], s["hub_ok"], s["pick"], s["where"], s["plan_next"], hm(s["next_window"])),
@@ -117,7 +129,26 @@ is_("yesterday's sets are never shown as today", (tomorrow["today"]["date"], tom
 is_("only volatile fields differ between two same-data runs",
     snap.stable(s) == snap.stable(snap.build(now + 30, got, [], s, 0, 0, 9, 21, 2400)), True)
 is_("a new set is a change", snap.stable(s) == snap.stable(snap.build(
-    now, dict(got, today={"ok": True, "output": "  16:30  pull-ups x5\n" + TODAY}), [], s, 0, 0, 9, 21, 2400)), False)
+    now, dict(got, today=snap.parse_today("  16:30  pull-ups x5\n" + TODAY)), [], s, 0, 0, 9, 21, 2400)), False)
+is_("a window passing is not a change", snap.stable(s) == snap.stable(snap.build(
+    at("2026-11-28 16:55"), got, [], s, 0, 0, 9, 21, 2400)), True)
+part = snap.build(now + 600, {"plan_next": None}, ["today: URLError"], s, 0, 0, 9, 21, 2400)
+is_("one healthy endpoint does not refresh data_at", part["data_at"], now)
+ps = snap.build(at("2026-11-28 16:00"), dict(got, status=snap.parse_status(PAUSED_STATUS)), [], None, 0, 0, 9, 21, 2400)
+is_("a hub pause holds the next window past its end", (ps["paused"], hm(ps["next_window"])),
+    ("Sat 28 Nov 18:00 (sick)", "2026-11-28 18:20"))
+ex = snap.build(at("2026-11-28 19:00"), dict(got, status=snap.parse_status(PAUSED_STATUS)), [], None, 0, 0, 9, 21, 2400)
+is_("an expired hub pause is not shown", (ex["paused"], hm(ex["next_window"])), (None, "2026-11-28 19:20"))
+mid = snap.build(at("2026-11-29 00:00") + 5, got, [], None, 0, 0, 9, 21, 2400)
+is_("today is labeled with the hub's date, not the Mac's", mid["today"]["date"], "2026-11-28")
+print("== malformed hub replies keep the last good section ==")
+for name, body in [("null output", {"ok": True, "output": None}), ("not ok", {"ok": False, "output": ""}),
+                   ("not a dict", ["x"])]:
+    try:
+        snap.parse_section("today", body)
+        is_("rejects " + name, "accepted", "raised")
+    except Exception:
+        is_("rejects " + name, "raised", "raised")
 
 print("== the hub is only ever read ==")
 seen = []
@@ -133,7 +164,7 @@ class Resp(io.BytesIO):
 
 def opener(req, timeout=0):
     seen.append((req.get_method(), req.full_url, req.get_header("Authorization")))
-    return Resp(json.dumps({"ok": True, "output": ""}).encode())
+    return Resp(json.dumps({"ok": True, "output": WEEK}).encode())
 
 
 snap.fetch("https://hub.example/gtg/", "TESTTOKEN", opener=opener)
@@ -148,6 +179,34 @@ def boom(req, timeout=0):
 
 _g, errs = snap.fetch("https://hub.example/gtg", "TESTTOKEN", opener=boom)
 is_("errors never carry exception text (no token echo)", any("TESTTOKEN" in e for e in errs), False)
+
+import urllib.error
+redirected = []
+
+
+def redirect_server():
+    """A local server that 302s to /api/route; the helper must not follow."""
+    import http.server, threading
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            redirected.append((self.path, self.headers.get("Authorization")))
+            self.send_response(302)
+            self.send_header("Location", "/gtg/api/route")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+srv = redirect_server()
+_g, errs = snap.fetch("http://127.0.0.1:%d/gtg" % srv.server_port, "TESTTOKEN")
+srv.shutdown()
+is_("a redirect is refused, not followed", ([p for p, _a in redirected if "route" in p], len(errs)), ([], 4))
 
 print("== writing ==")
 out = os.path.join(scratch, "state/widget/snapshot.json")

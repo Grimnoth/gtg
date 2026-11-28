@@ -2,24 +2,87 @@ import Foundation
 
 /// The file bin/gtg-widget-snapshot writes. Read-only here: the widget is
 /// sandboxed, holds no token and makes no network calls.
+///
+/// Every field decodes leniently. A missing or null field costs that field,
+/// never the whole widget.
 struct Snapshot: Decodable {
-    struct SetRow: Decodable, Hashable { let time: String; let text: String; let skipped: Bool }
-    struct Cell: Decodable, Hashable { let hour: Int; let mark: String }
-    struct Tally: Decodable { let sets: Int; let hours_hit: Int; let hours_so_far: Int }
-    struct Today: Decodable { let date: String?; let sets: [SetRow]; let strip: [Cell]; let tally: Tally }
-    struct Day: Decodable, Hashable { let date: String; let count: Int }
-    struct Plan: Decodable { let hour: Int; let text: String; let why: String }
+    struct SetRow: Decodable, Hashable {
+        let time: String; let text: String; let skipped: Bool
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: K.self)
+            time = c.str("time"); text = c.str("text"); skipped = c.bool("skipped")
+        }
+    }
+    struct Cell: Decodable, Hashable {
+        let hour: Int; let mark: String
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: K.self)
+            hour = c.int("hour"); mark = c.str("mark")
+        }
+    }
+    struct Tally: Decodable {
+        var sets = 0, hoursHit = 0, hoursSoFar = 0
+        init() {}
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: K.self)
+            sets = c.int("sets"); hoursHit = c.int("hours_hit"); hoursSoFar = c.int("hours_so_far")
+        }
+    }
+    struct Today: Decodable {
+        var sets: [SetRow] = [], strip: [Cell] = [], tally = Tally()
+        init() {}
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: K.self)
+            sets = c.list("sets"); strip = c.list("strip")
+            tally = (try? c.decodeIfPresent(Tally.self, forKey: K("tally"))) ?? Tally()
+        }
+    }
+    struct Day: Decodable, Hashable {
+        let date: String; let count: Int
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: K.self)
+            date = c.str("date"); count = c.int("count")
+        }
+    }
+    struct Plan: Decodable {
+        let text: String
+        init(from d: Decoder) throws { text = try d.container(keyedBy: K.self).str("text") }
+    }
 
     let version: Int
-    let generated_at: Int
-    let hub_ok: Bool
-    let data_at: Int?
+    let generatedAt: Int
+    let hubOK: Bool
+    let dataAt: Int?
     let today: Today
     let week: [Day]
     let pick: String?
     let paused: String?
-    let plan_next: Plan?
+    let planNext: Plan?
     let windows: [Int]
+    let pausedUntil: Int?
+
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: K.self)
+        version = c.int("version")
+        generatedAt = c.int("generated_at")
+        hubOK = c.bool("hub_ok")
+        dataAt = try? c.decodeIfPresent(Int.self, forKey: K("data_at"))
+        today = (try? c.decodeIfPresent(Today.self, forKey: K("today"))) ?? Today()
+        week = c.list("week")
+        pick = try? c.decodeIfPresent(String.self, forKey: K("pick"))
+        paused = try? c.decodeIfPresent(String.self, forKey: K("paused"))
+        planNext = try? c.decodeIfPresent(Plan.self, forKey: K("plan_next"))
+        windows = (try? c.decodeIfPresent([Int].self, forKey: K("windows"))) ?? []
+        let rules = try? c.nestedContainer(keyedBy: K.self, forKey: K("rules"))
+        pausedUntil = rules.flatMap { (try? $0.decodeIfPresent(Int.self, forKey: K("paused_until"))) ?? nil }
+    }
+
+    /// The hub's pause text, only while the pause still holds at `date`.
+    func pause(at date: Date) -> String? {
+        guard let p = paused else { return nil }
+        if let until = pausedUntil, TimeInterval(until) <= date.timeIntervalSince1970 { return nil }
+        return p
+    }
 
     /// The real home, not the sandbox container NSHomeDirectory() reports.
     static var url: URL {
@@ -43,14 +106,40 @@ struct Snapshot: Decodable {
 
     /// The suggestion: today's planned round when there is one, else the rotation's pick.
     var suggestion: String? {
-        if let plan = plan_next, !plan.text.isEmpty { return plan.text }
+        if let plan = planNext, !plan.text.isEmpty { return plan.text }
         return pick
     }
 
-    /// Only stale when the hub has been failing for a while; a quiet day is not stale.
+    /// Stale when the helper has stopped writing, or the hub has been failing,
+    /// for twenty minutes. Judged at render time, not by the helper.
     func isStale(at date: Date) -> Bool {
-        guard !hub_ok else { return false }
-        let last = TimeInterval(data_at ?? 0)
-        return date.timeIntervalSince1970 - last > 20 * 60
+        let now = date.timeIntervalSince1970
+        if now - TimeInterval(generatedAt) > 20 * 60 { return true }
+        return now - TimeInterval(dataAt ?? 0) > 20 * 60
     }
 }
+
+struct K: CodingKey {
+    let stringValue: String
+    var intValue: Int? { nil }
+    init(_ s: String) { stringValue = s }
+    init?(stringValue s: String) { stringValue = s }
+    init?(intValue: Int) { nil }
+}
+
+extension KeyedDecodingContainer where Key == K {
+    func str(_ k: String) -> String { ((try? decodeIfPresent(String.self, forKey: K(k))) ?? nil) ?? "" }
+    func int(_ k: String) -> Int { ((try? decodeIfPresent(Int.self, forKey: K(k))) ?? nil) ?? 0 }
+    func bool(_ k: String) -> Bool { ((try? decodeIfPresent(Bool.self, forKey: K(k))) ?? nil) ?? false }
+    func list<T: Decodable>(_ k: String) -> [T] {
+        // Element by element, so one bad row does not empty the list.
+        guard var u = try? nestedUnkeyedContainer(forKey: K(k)) else { return [] }
+        var out: [T] = []
+        while !u.isAtEnd {
+            if let v = try? u.decode(T.self) { out.append(v) } else { _ = try? u.decode(Skip.self) }
+        }
+        return out
+    }
+}
+
+private struct Skip: Decodable { init(from d: Decoder) throws {} }

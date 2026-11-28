@@ -25,8 +25,11 @@ struct Provider: TimelineProvider {
             if d > now && d < horizon { entries.append(Entry(date: d, snap: snap)) }
             if entries.count >= 13 { break }
         }
-        // Fall back to a slow poll in case the helper's reload is missed.
-        completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(30 * 60))))
+        // Ask again when the entries run out, or in an hour at most so a
+        // missed helper reload or a stopped helper still shows up. Changes
+        // in between come from the helper's reload.
+        let end = min(entries.last!.date, now.addingTimeInterval(3600))
+        completion(Timeline(entries: entries, policy: .after(max(end, now.addingTimeInterval(15 * 60)))))
     }
 }
 
@@ -54,7 +57,7 @@ struct Header: View {
             }
             Spacer()
             if let s = entry.snap {
-                if let p = s.paused {
+                if let p = s.pause(at: entry.date) {
                     Text("paused till \(p)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 } else if let n = s.nextWindow(after: entry.date) {
                     Text("next ~\(Fmt.clock(n, relativeTo: entry.date))")
@@ -69,7 +72,7 @@ struct Strip: View {
     let cells: [Snapshot.Cell]
     var body: some View {
         HStack(spacing: 2) {
-            ForEach(cells, id: \.self) { c in
+            ForEach(cells, id: \.hour) { c in
                 VStack(spacing: 2) {
                     RoundedRectangle(cornerRadius: 2)
                         .fill(c.mark == "#" ? Color.green : Color.primary.opacity(c.mark == "." ? 0.18 : 0.06))
@@ -88,7 +91,7 @@ struct WeekBars: View {
     var body: some View {
         let top = max(1, days.map(\.count).max() ?? 1)
         HStack(alignment: .bottom, spacing: 3) {
-            ForEach(days, id: \.self) { d in
+            ForEach(days, id: \.date) { d in
                 VStack(spacing: 1) {
                     if d.count > 0 { Text("\(d.count)").font(.system(size: 7).monospacedDigit()) }
                     RoundedRectangle(cornerRadius: 1.5)
@@ -123,7 +126,7 @@ struct GTGView: View {
                         if s.today.sets.isEmpty {
                             Text("nothing yet today").font(.caption).foregroundStyle(.secondary)
                         }
-                        ForEach(s.today.sets.suffix(7), id: \.self) { r in
+                        ForEach(Array(s.today.sets.suffix(7).enumerated()), id: \.offset) { _, r in
                             HStack(spacing: 8) {
                                 Text(r.time).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                 Text(r.text).font(.caption).lineLimit(1).strikethrough(r.skipped)
@@ -136,7 +139,7 @@ struct GTGView: View {
                 }
                 Strip(cells: s.today.strip)
                 HStack(alignment: .bottom) {
-                    Text("\(s.today.tally.sets) sets · \(s.today.tally.hours_hit)/\(s.today.tally.hours_so_far)h")
+                    Text("\(s.today.tally.sets) sets · \(s.today.tally.hoursHit)/\(s.today.tally.hoursSoFar)h")
                         .font(.caption.monospacedDigit().weight(.semibold))
                     Spacer()
                     WeekBars(days: s.week, height: family == .systemLarge ? 40 : 18)

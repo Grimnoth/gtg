@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
 
@@ -38,7 +39,9 @@ OUT = os.path.join(OUT_DIR, "snapshot.json")
 HOST_APP = os.environ.get("GTG_WIDGET_APP") or "/Applications/GTG.app"
 SLOT_MINUTES = (20, 50)
 WINDOW_COUNT = 24
-VOLATILE = ("generated_at", "next_window", "data_at")
+# windows is derived from rules and the clock; the widget filters it by date
+# itself, so a window passing is not a reason to reload.
+VOLATILE = ("generated_at", "next_window", "data_at", "windows")
 
 
 def cfg(name, default=None):
@@ -157,6 +160,26 @@ def plan_suggestion(payload):
             "why": payload.get("why") or "", "note": payload.get("note") or ""}
 
 
+def pause_epoch(text, now):
+    """The hub's "paused: Sat 28 Nov 18:00 (sick)" as an epoch, or 0.
+
+    pause_human prints no year; the nearest year to now is the right one."""
+    m = re.match(r"^\w{3} (\d{1,2}) (\w{3}) (\d\d):(\d\d)", text or "")
+    if not m:
+        return 0
+    year = datetime.fromtimestamp(now).year
+    best = 0
+    for y in (year - 1, year, year + 1):
+        try:
+            d = datetime.strptime("%d %s %s %s:%s" % ((y,) + m.groups()), "%Y %d %b %H:%M")
+        except ValueError:
+            continue
+        e = int(time.mktime(d.timetuple()))
+        if not best or abs(e - now) < abs(best - now):
+            best = e
+    return best
+
+
 # --- the next nudge window --------------------------------------------------
 
 def windows(now, last_nudge, wake_start, wake_end, debounce, paused_until=0,
@@ -164,20 +187,24 @@ def windows(now, last_nudge, wake_start, wake_end, debounce, paused_until=0,
     """Upcoming :20/:50 fire times a nudge could actually show at, as epochs."""
     earliest = max(now, last_nudge + debounce if last_nudge else 0, paused_until or 0)
     start_day = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0)
-    out = []
+    found = set()
     for offset in range(0, 8):
         day = start_day + timedelta(days=offset)
         for hour in range(max(0, wake_start), min(24, wake_end)):
             for minute in SLOT_MINUTES:
-                # Built from the calendar date, not by adding seconds, so a
-                # DST change keeps the slot on the wall-clock minute.
-                stamp = int(time.mktime((day.year, day.month, day.day, hour, minute,
-                                         0, 0, 0, -1)))
-                if stamp >= earliest:
-                    out.append(stamp)
-                    if len(out) >= count:
-                        return out
-    return out
+                # Both readings of an ambiguous (fall-back) time, and only
+                # times that exist on the wall clock: mktime turns a
+                # spring-forward 02:20 into 03:20, which the check drops.
+                for dst in (0, 1):
+                    stamp = int(time.mktime((day.year, day.month, day.day, hour,
+                                             minute, 0, 0, 0, dst)))
+                    lt = time.localtime(stamp)
+                    if (lt.tm_mday, lt.tm_hour, lt.tm_min) == (day.day, hour, minute) \
+                            and stamp >= earliest:
+                        found.add(stamp)
+        if len(found) >= count:
+            break
+    return sorted(found)[:count]
 
 
 # --- hub --------------------------------------------------------------------
@@ -190,10 +217,21 @@ def read_token():
         return ""
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A 3xx is a failure, never followed: urllib would carry the bearer
+    header to wherever it points, including another host or /api/route."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+
+NO_REDIRECT = urllib.request.build_opener(NoRedirect)
+
+
 def hub_get(base, path, token, timeout=8, opener=None):
     req = urllib.request.Request(base.rstrip("/") + path, method="GET")
     req.add_header("Authorization", "Bearer " + token)
-    with (opener or urllib.request.urlopen)(req, timeout=timeout) as resp:
+    with (opener or NO_REDIRECT.open)(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -205,14 +243,31 @@ PATHS = {
 }
 
 
+def parse_section(key, body):
+    """One endpoint's body, validated and parsed. Raises on anything odd."""
+    if not isinstance(body, dict) or body.get("ok") is not True:
+        raise ValueError("hub said not ok")
+    if key == "plan_next":
+        return plan_suggestion(body)
+    if not isinstance(body.get("output"), str):
+        raise ValueError("no output")
+    if key == "today":
+        return parse_today(body["output"])
+    if key == "week":
+        days = parse_days(body["output"])
+        if not days:
+            raise ValueError("no days")
+        return days
+    return parse_status(body["output"])
+
+
 def fetch(base, token, opener=None):
+    """Parsed sections by key. A section that fails is simply absent, so the
+    last good copy of it stays on the widget."""
     got, errors = {}, []
     for key, path in PATHS.items():
         try:
-            body = hub_get(base, path, token, opener=opener)
-            if key != "plan_next" and not body.get("ok"):
-                raise ValueError("hub said not ok")
-            got[key] = body
+            got[key] = parse_section(key, hub_get(base, path, token, opener=opener))
         except Exception as exc:  # one bad read must not blank the widget
             # Never the exception text verbatim: a URL error can echo headers.
             errors.append("%s: %s" % (key, type(exc).__name__))
@@ -239,21 +294,32 @@ def build(now, got, errors, previous, last_nudge, paused_until, wake_start, wake
         "plan_next": prev.get("plan_next"),
     }
     today_date = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
+    # The hub's own today, from the last row of its week report, so a run
+    # that straddles midnight cannot label yesterday's sets as today's.
+    if got.get("week"):
+        today_date = got["week"][-1]["date"]
     # Stale "today" data from yesterday is worse than none.
     if snap["today"].get("date") != today_date:
         snap["today"] = {"date": today_date, "sets": [], "strip": [],
                          "tally": {"sets": 0, "hours_hit": 0, "hours_so_far": 0}}
         snap["plan_next"] = None
     if "today" in got:
-        snap["today"] = dict(parse_today(got["today"].get("output")), date=today_date)
+        snap["today"] = dict(got["today"], date=today_date)
     if "week" in got:
-        snap["week"] = parse_days(got["week"].get("output"))
+        snap["week"] = got["week"]
     if "status" in got:
-        snap.update(parse_status(got["status"].get("output")))
+        snap.update(got["status"])
     if "plan_next" in got:
-        snap["plan_next"] = plan_suggestion(got["plan_next"])
-    if got:
+        snap["plan_next"] = got["plan_next"]
+    # Fresh only when every section was: one healthy endpoint must not make
+    # hours-old sets look current.
+    if not errors and len(got) == len(PATHS):
         snap["data_at"] = now
+    hub_pause = pause_epoch(snap.get("paused"), now)
+    paused_until = max(paused_until or 0, hub_pause)
+    if paused_until and paused_until <= now:
+        paused_until = 0
+        snap["paused"] = None
     snap["rules"] = {"wake_start": wake_start, "wake_end": wake_end,
                      "debounce_secs": debounce, "last_nudge": last_nudge or None,
                      "paused_until": paused_until or None}
