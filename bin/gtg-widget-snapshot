@@ -255,7 +255,9 @@ def parse_section(key, body):
         return parse_today(body["output"])
     if key == "week":
         days = parse_days(body["output"])
-        if not days:
+        # A hub with an empty log says exactly this; it is an empty week,
+        # not a failed read.
+        if not days and body["output"].strip() != "nothing logged yet":
             raise ValueError("no days")
         return days
     return parse_status(body["output"])
@@ -315,8 +317,13 @@ def build(now, got, errors, previous, last_nudge, paused_until, wake_start, wake
     # hours-old sets look current.
     if not errors and len(got) == len(PATHS):
         snap["data_at"] = now
-    hub_pause = pause_epoch(snap.get("paused"), now)
-    paused_until = max(paused_until or 0, hub_pause)
+    # The hub's pause is the one that matters (gtg-nudge pulls it before
+    # reading). The local mirror is only a fallback when status failed, so a
+    # resume on the hub is not overridden by a mirror that has not caught up.
+    if "status" in got:
+        paused_until = pause_epoch(snap.get("paused"), now)
+    else:
+        paused_until = max(paused_until or 0, pause_epoch(snap.get("paused"), now))
     if paused_until and paused_until <= now:
         paused_until = 0
         snap["paused"] = None

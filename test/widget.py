@@ -141,6 +141,11 @@ ex = snap.build(at("2026-11-28 19:00"), dict(got, status=snap.parse_status(PAUSE
 is_("an expired hub pause is not shown", (ex["paused"], hm(ex["next_window"])), (None, "2026-11-28 19:20"))
 mid = snap.build(at("2026-11-29 00:00") + 5, got, [], None, 0, 0, 9, 21, 2400)
 is_("today is labeled with the hub's date, not the Mac's", mid["today"]["date"], "2026-11-28")
+is_("an empty log is an empty week, not a failure", snap.parse_section("week", {"ok": True, "output": "nothing logged yet\n"}), [])
+res = snap.build(at("2026-11-28 16:00"), got, [], None, 0, at("2026-11-28 18:00"), 9, 21, 2400)
+is_("hub says not paused: a stale local mirror does not hold the window", hm(res["next_window"]), "2026-11-28 16:20")
+nost = snap.build(at("2026-11-28 16:00"), {}, ["status: URLError"], None, 0, at("2026-11-28 18:00"), 9, 21, 2400)
+is_("status unreachable: the local mirror's pause still counts", hm(nost["next_window"]), "2026-11-28 18:20")
 print("== malformed hub replies keep the last good section ==")
 for name, body in [("null output", {"ok": True, "output": None}), ("not ok", {"ok": False, "output": ""}),
                    ("not a dict", ["x"])]:

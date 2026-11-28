@@ -4,6 +4,9 @@ import WidgetKit
 struct Entry: TimelineEntry {
     let date: Date
     let snap: Snapshot?
+    /// Only the entry built at read time may judge staleness: later entries
+    /// reuse that read, and the helper has rewritten the file since.
+    var current = true
 }
 
 struct Provider: TimelineProvider {
@@ -22,14 +25,14 @@ struct Provider: TimelineProvider {
         let horizon = now.addingTimeInterval(12 * 3600)
         for w in snap?.windows ?? [] {
             let d = Date(timeIntervalSince1970: TimeInterval(w + 1))
-            if d > now && d < horizon { entries.append(Entry(date: d, snap: snap)) }
+            if d > now && d < horizon { entries.append(Entry(date: d, snap: snap, current: false)) }
             if entries.count >= 13 { break }
         }
         // Ask again when the entries run out, or in an hour at most so a
         // missed helper reload or a stopped helper still shows up. Changes
         // in between come from the helper's reload.
         let end = min(entries.last!.date, now.addingTimeInterval(3600))
-        completion(Timeline(entries: entries, policy: .after(max(end, now.addingTimeInterval(15 * 60)))))
+        completion(Timeline(entries: entries, policy: .after(max(end, now.addingTimeInterval(30 * 60)))))
     }
 }
 
@@ -52,7 +55,7 @@ struct Header: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
             Text("GTG").font(.headline.weight(.bold))
-            if let s = entry.snap, s.isStale(at: entry.date) {
+            if entry.current, let s = entry.snap, s.isStale(at: entry.date) {
                 Image(systemName: "wifi.exclamationmark").font(.caption2).foregroundStyle(.orange)
             }
             Spacer()
