@@ -96,7 +96,8 @@ fi
 if command -v swiftc >/dev/null 2>&1 && [ -x "$REPO/bin/gtg-notify-build" ]; then
   nb="$REPO/bin/GTGNotify.app/Contents/MacOS/GTGNotify"
   if [ ! -x "$nb" ] || [ "$REPO/bin/GTGNotify.swift" -nt "$nb" ] \
-     || [ "$REPO/bin/gtg-notify-build" -nt "$nb" ]; then
+     || [ "$REPO/bin/gtg-notify-build" -nt "$nb" ] \
+     || [ "$REPO/bin/GTGNotify.icns" -nt "$nb" ]; then
     if "$REPO/bin/gtg-notify-build" >/dev/null 2>"$STATE_DIR/notify-build.log"; then
       echo "built    bin/GTGNotify.app  (STYLE=notify)"
     else

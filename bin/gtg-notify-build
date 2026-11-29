@@ -21,11 +21,20 @@ cat >"$tmp/GTGNotify.app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleVersion</key><string>1</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>LSUIElement</key><true/>
+  <key>CFBundleIconFile</key><string>GTGNotify</string>
+  <key>CFBundleIconName</key><string>GTGNotify</string>
 </dict></plist>
 PLIST
+mkdir -p "$tmp/GTGNotify.app/Contents/Resources"
+if [ -f "$bin/GTGNotify.icns" ]; then
+  cp "$bin/GTGNotify.icns" "$tmp/GTGNotify.app/Contents/Resources/GTGNotify.icns"
+fi
 swiftc -O -swift-version 5 -o "$tmp/GTGNotify.app/Contents/MacOS/GTGNotify" "$bin/GTGNotify.swift"
 codesign --force --sign - "$tmp/GTGNotify.app"
 # Swapped in only now that it built and signed.
 rm -rf "$app"
 mv "$tmp/GTGNotify.app" "$app"
+# So Notification Center and Focus bind to this copy, not a leftover worktree build.
+LS=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+"$LS" -f "$app" >/dev/null || true
 printf '%s\n' "$app/Contents/MacOS/GTGNotify"

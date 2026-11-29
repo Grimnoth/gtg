@@ -62,7 +62,7 @@ func styleName(_ v: UNAlertStyle) -> String {
 }
 
 func describe(_ s: UNNotificationSettings) -> String {
-  "status=\(authName(s.authorizationStatus)) alertSetting=\(settingName(s.alertSetting)) alertStyle=\(styleName(s.alertStyle)) lockScreen=\(settingName(s.lockScreenSetting)) notificationCenter=\(settingName(s.notificationCenterSetting))"
+  "status=\(authName(s.authorizationStatus)) alertSetting=\(settingName(s.alertSetting)) alertStyle=\(styleName(s.alertStyle)) lockScreen=\(settingName(s.lockScreenSetting)) notificationCenter=\(settingName(s.notificationCenterSetting)) timeSensitive=\(settingName(s.timeSensitiveSetting))"
 }
 
 // Unofficial, but needs no extra permission: a non-empty storeAssertionRecords
@@ -91,8 +91,11 @@ func activeFocusModes() -> [String] {
 
 func warnIfFocused() {
   let modes = activeFocusModes()
-  guard !modes.isEmpty else { return }
-  warn("Focus is on (\(modes.joined(separator: ", "))); banners may be hidden even if posting succeeds. Turn it off in Control Center, or allow GTGNotify under that Focus, then retry.")
+  let listed = modes.isEmpty ? "none in Assertions.json" : modes.joined(separator: ", ")
+  // Allow lists are per mode. usernoted may be using a different mode than
+  // Assertions.json (measured 2026-11-29: Personal silenced a test while
+  // Assertions still listed Mindfulness). Point at Control Center.
+  warn("Focus assertions: \(listed). If the banner only appears in Notification Center, add GTGNotify under the mode Control Center shows (System Settings > Focus > Allowed Notifications > Apps). Allow lists are per mode.")
 }
 
 let center = UNUserNotificationCenter.current()
@@ -181,7 +184,11 @@ center.requestAuthorization(options: [.alert, .sound]) { granted, err in
     c.body = message
     c.categoryIdentifier = "gtg"
     c.sound = .default
+    // .timeSensitive is reduced to Default: usernoted logs "missing
+    // authorization", and the entitlement cannot be ad-hoc signed (the
+    // process is killed). .active is the real level we can use.
     c.interruptionLevel = .active
+    warn("posting interruptionLevel=active")
     center.add(UNNotificationRequest(identifier: id, content: c, trigger: nil)) { err in
       if let err = err {
         warn("could not post: \(err.localizedDescription)")
