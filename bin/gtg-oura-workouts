@@ -1,0 +1,35 @@
+#!/bin/bash
+# Hub job: fill the log with Oura workouts nothing else logged. launchd fires
+# it a few times a day. The server does the work under its write lock; see
+# oura_import_workouts in gtg-server for the no-double-count rule.
+#   gtg-oura-workouts            import (3-day lookback)
+#   gtg-oura-workouts --dry-run  print what would be imported and why
+set -u
+
+. "$(dirname "$0")/gtg-lib.sh"
+
+dry=false
+[ "${1:-}" = "--dry-run" ] && dry=true
+url=${GTG_OURA_WORKOUTS_URL:-http://127.0.0.1:${GTG_PORT:-8796}/api/oura/workouts}
+rc=0
+resp=$(hub_http_post "$url" "{\"dry_run\": $dry, \"days\": ${GTG_OURA_DAYS:-3}}" 60) || rc=$?
+if [ "$rc" -eq 2 ]; then
+  note "ERROR: oura workouts: no token at $CONF_DIR/token"
+  exit 1
+fi
+if [ "$rc" -ne 0 ] || [ -z "$resp" ]; then
+  note "ERROR: oura workouts: hub refused or did not answer (is the workout scope granted? GET /api/oura/status)"
+  exit 1
+fi
+printf '%s' "$resp" | /usr/bin/python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+for key in ("imported", "waiting", "skipped", "errors"):
+    for w in d.get(key) or []:
+        print("  %-8s %s %s %smin (%s) %s" % (key, w.get("start"), w.get("activity"),
+              w.get("minutes"), w.get("source"), w.get("error") or w.get("reason")))
+print("%soura workouts: imported=%d waiting=%d skipped=%d errors=%d" % (
+    "DRY-RUN " if d.get("dry_run") else "", len(d.get("imported") or []),
+    len(d.get("waiting") or []), len(d.get("skipped") or []), len(d.get("errors") or [])))
+sys.exit(0 if d.get("ok") else 1)' | while IFS= read -r line; do note "$line"; done
+exit "${PIPESTATUS[1]}"

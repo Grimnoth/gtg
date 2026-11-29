@@ -204,7 +204,7 @@ him to connect; do not guess energy.
 ### How Ben connects Oura
 
 1. Register a personal app at [Oura Cloud](https://cloud.ouraring.com/oauth/applications) with redirect URI
-   `https://<hub>.<tailnet>.ts.net/gtg/oura/callback` and scope `daily`.
+   `https://<hub>.<tailnet>.ts.net/gtg/oura/callback` and scopes `daily` and `workout`.
 2. On the hub, write `~/.config/gtg/oura-client.json` (mode 600) with
    `client_id`, `client_secret`, and that `redirect_uri`. The server has no
    built-in default; if `redirect_uri` is missing, Oura auth fails and the
@@ -218,4 +218,25 @@ curl -s "$BASE/api/oura/authorize" -H "Authorization: Bearer $TOKEN"
 ```
 
 `POST /api/oura/refresh` forces a token refresh and re-pulls today’s snapshot.
+
+### Oura workouts in the log
+
+The hub copies Oura workouts (walks, hikes, rides) into the log four times a
+day (08:37, 12:37, 17:37, 22:37), looking back three days. It never counts a
+workout twice. An Oura workout is skipped when its Oura id was already
+imported, or when any timed log row of 5 min or more (Peloton sync, a hand log,
+anything) overlaps it within 10 min. Unconfirmed autodetected activity waits
+until Ben confirms it in Oura, and a workout that ended under 2 h ago waits so
+the Peloton sync logs its own rides first. Walks log as `walk N min`, hikes as
+`hike`, yoga as `yoga`, anything else as `oura <activity>`.
+
+A hand log of the same walk wins: Oura then skips it. To preview without
+writing:
+
+```bash
+curl -s -X POST "$BASE/api/oura/workouts" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"dry_run": true, "days": 7}'
+```
+
+A 409 means the Oura token lacks the `workout` scope; Ben re-authorizes.
 
