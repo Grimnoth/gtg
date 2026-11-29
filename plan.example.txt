@@ -17,6 +17,11 @@ WAKE_END=21
 # banner = passive Notification Center banner. Usually shows NOTHING on this
 #          Mac: osascript posts under a bundle with no notification permission
 #          entry, so macOS drops it without a word. Kept only for reference.
+# notify = a real Notification Center banner from GTGNotify.app, with Log it /
+#          Snooze / Other... buttons. It never takes focus and never stops a
+#          recording. Needs a one-time Allow, and Alerts as its style so the
+#          buttons stay put. Falls back to the picker dialog if it is not built
+#          (bin/gtg-notify-build) or not allowed.
 STYLE=picker
 
 # While an app records from the microphone (a Wispr Flow dictation), the

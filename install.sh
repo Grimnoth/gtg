@@ -90,6 +90,24 @@ else
   echo "skipped  gtg say (no swiftc; install Xcode or its command line tools)"
 fi
 
+# --- GTGNotify.app (optional): the STYLE=notify banner ------------------------
+# Same stance as gtg-listen: compiled here, skipped without a compiler, and
+# nothing changes until STYLE=notify is set in plan.txt.
+if command -v swiftc >/dev/null 2>&1 && [ -x "$REPO/bin/gtg-notify-build" ]; then
+  nb="$REPO/bin/GTGNotify.app/Contents/MacOS/GTGNotify"
+  if [ ! -x "$nb" ] || [ "$REPO/bin/GTGNotify.swift" -nt "$nb" ] \
+     || [ "$REPO/bin/gtg-notify-build" -nt "$nb" ]; then
+    if "$REPO/bin/gtg-notify-build" >/dev/null 2>"$STATE_DIR/notify-build.log"; then
+      echo "built    bin/GTGNotify.app  (STYLE=notify)"
+    else
+      echo "WARN     bin/GTGNotify.app did not build; STYLE=notify falls back to the dialog."
+      echo "         See $STATE_DIR/notify-build.log"
+    fi
+  else
+    echo "current  bin/GTGNotify.app"
+  fi
+fi
+
 # --- plan.txt: seeded once, then it is yours. Never overwritten. -------------
 if [ ! -f "$CONF_DIR/plan.txt" ]; then
   cp "$REPO/plan.example.txt" "$CONF_DIR/plan.txt"
