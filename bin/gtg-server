@@ -1819,9 +1819,11 @@ def api_oura_refresh(query, body):
 #   - a timed log row (>= 5 min, any movement) shares at least half of the
 #     shorter of the two spans. A row's stamp is its start (Peloton, @time) or
 #     its end (typed after), so both readings are tried, or
-#   - a row of the same kind (walk, hike, cycling, ...) is stamped from 15 min
-#     before it starts to 3 h after it ends: a hand log typed late, with or
-#     without a duration.
+#   - a row of the same kind (walk, hike, ride, run, ...; whole words, and
+#     untimed or >= 5 min) is stamped from 15 min before it starts to 3 h
+#     after it ends: a hand log typed late, with or without a duration.
+# Peloton rows are always start-stamped, so only that reading applies to them.
+# When unsure, it skips: a missed walk is cheaper than a double count.
 # Unconfirmed autodetected activity waits for Ben to confirm it in Oura. A
 # workout that ended under 2 h ago waits too, so the hourly Peloton sync gets
 # first claim on its own rides. The lookback re-reads the last few days, so
@@ -1830,6 +1832,13 @@ OURA_WORKOUT_MIN_S = 300
 OURA_WORKOUT_SETTLE_S = 2 * 3600
 OURA_WORKOUT_KEEP_DAYS = 30
 OURA_WORKOUT_NAMES = {"walking": "walk", "hiking": "hike", "yoga": "yoga"}
+# Words a log row of the same kind may use. Matched against whole words.
+OURA_KIND_WORDS = {
+    "walk": ("walk", "walking", "walked"),
+    "hike": ("hike", "hiking", "hiked"),
+    "running": ("run", "running", "ran", "jog", "jogging"),
+    "cycling": ("cycling", "cycle", "ride", "bike", "biking", "spin"),
+}
 OURA_IMPORT_LOCK = threading.Lock()
 
 
@@ -1880,19 +1889,29 @@ def oura_covered_by(start, end, kind, rows):
     """The log row that already counts this workout, or None."""
     from datetime import timedelta
     want = (end - start).total_seconds()
+    kind_words = set(OURA_KIND_WORDS.get(kind) or kind.split())
     for stamp, secs, movement in rows:
         label = "%s at %s" % (movement, stamp.strftime("%Y-%m-%dT%H:%M"))
+        words = movement.lower().split()
         if secs >= OURA_WORKOUT_MIN_S:
             need = 0.5 * min(want, secs)
-            for lo in (stamp, stamp - timedelta(seconds=secs)):
+            readings = [stamp]
+            if not words or words[0] != "peloton":
+                readings.append(stamp - timedelta(seconds=secs))
+            for lo in readings:
                 hi = lo + timedelta(seconds=secs)
                 shared = (min(end, hi) - max(start, lo)).total_seconds()
                 if shared >= need:
                     return label
-        if kind in movement.lower() and \
+        if (secs == 0 or secs >= OURA_WORKOUT_MIN_S) and kind_words & set(words) and \
                 start - timedelta(minutes=15) <= stamp <= end + timedelta(hours=3):
             return label
     return None
+
+
+def oura_rows_at(minute):
+    stamp = minute.replace(" ", "T")
+    return sum(1 for cols in _each_log_row() if cols and cols[0][:16] == stamp)
 
 
 def oura_plan_workouts(rows, log_rows, seen, now):
@@ -1982,12 +2001,13 @@ def oura_import_workouts(days=3, dry_run=False):
                 elif dry_run:
                     result["imported"].append(entry)
                 else:
-                    size = _log_size()
+                    had = oura_rows_at(info["at"])
                     status, body = _log_sets({"text": info["text"], "at": info["at"]})
                     if status == 422:
                         status, body = _log_sets({"text": info["text"], "at": info["at"], "new": True})
-                    # gtg can exit 0 on a failed append; only a grown log counts.
-                    if status == 200 and _log_size() > size:
+                    # gtg can exit 0 on a failed append; only a new row at this
+                    # minute counts (another writer may grow the log meanwhile).
+                    if status == 200 and oura_rows_at(info["at"]) > had:
                         seen[info["id"]] = info["start"]
                         result["imported"].append(entry)
                     else:
@@ -2006,11 +2026,9 @@ def api_oura_workouts(query, body):
     body = as_dict(body)
     dry = body.get("dry_run") is True or q_first(query, "dry_run") in ("1", "true")
     days = body.get("days", q_first(query, "days") or 3)
-    try:
+    if isinstance(days, str) and days.isdigit():
         days = int(days)
-    except (TypeError, ValueError):
-        return 400, {"ok": False, "error": "days must be a whole number"}
-    if not 1 <= days <= 14:
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 14:
         return 400, {"ok": False, "error": "days must be 1..14"}
     return oura_import_workouts(days=days, dry_run=dry)
 
