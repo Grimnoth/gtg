@@ -1248,21 +1248,27 @@ def oura_access(client, force_refresh=False):
 
 
 def oura_get_collection(tokens, name, start_date, end_date):
-    qs = urlencode({"start_date": start_date, "end_date": end_date})
-    url = "%s/v2/usercollection/%s?%s" % (oura_api_base(), name, qs)
-    code, data, err = oura_json_http(
-        "GET", url, headers={"Authorization": "Bearer " + tokens["access_token"]}
-    )
-    if err:
-        return None, err
-    if code == 401:
-        return None, "oura unauthorized"
-    if code != 200 or not isinstance(data, dict):
-        return None, "Oura %s failed (%s)" % (name, code or "network")
-    rows = data.get("data")
-    if not isinstance(rows, list):
-        rows = []
-    return rows, ""
+    params = {"start_date": start_date, "end_date": end_date}
+    out = []
+    for _page in range(20):
+        url = "%s/v2/usercollection/%s?%s" % (oura_api_base(), name, urlencode(params))
+        code, data, err = oura_json_http(
+            "GET", url, headers={"Authorization": "Bearer " + tokens["access_token"]}
+        )
+        if err:
+            return None, err
+        if code == 401:
+            return None, "oura unauthorized"
+        if code != 200 or not isinstance(data, dict):
+            return None, "Oura %s failed (%s)" % (name, code or "network")
+        rows = data.get("data")
+        if isinstance(rows, list):
+            out.extend(rows)
+        nxt = data.get("next_token")
+        if not isinstance(nxt, str) or not nxt:
+            return out, ""
+        params["next_token"] = nxt
+    return None, "Oura %s: too many pages" % name
 
 
 def oura_pick_day(rows, day):
@@ -1807,18 +1813,20 @@ def api_oura_refresh(query, body):
 
 # --- Oura workouts -> log.tsv ------------------------------------------------
 # Oura sees walks, hikes and rides; some also reach the log from the Peloton
-# sync or by hand. An Oura workout is written only when nothing already in the
-# log covers it, so nothing is counted twice:
+# sync or by hand. An Oura workout is written only when nothing in the log
+# already covers it, so nothing is counted twice. It is skipped when:
 #   - its Oura id was imported before (oura-workouts.json), or
-#   - a timed log row (>= 5 min, any movement) overlaps it. A row's stamp may be
-#     the start (Peloton, @time) or the end (logged after), so a row covers
-#     stamp - secs .. stamp + secs, and the Oura span is padded by 10 min.
+#   - a timed log row (>= 5 min, any movement) shares at least half of the
+#     shorter of the two spans. A row's stamp is its start (Peloton, @time) or
+#     its end (typed after), so both readings are tried, or
+#   - a row of the same kind (walk, hike, cycling, ...) is stamped from 15 min
+#     before it starts to 3 h after it ends: a hand log typed late, with or
+#     without a duration.
 # Unconfirmed autodetected activity waits for Ben to confirm it in Oura. A
 # workout that ended under 2 h ago waits too, so the hourly Peloton sync gets
 # first claim on its own rides. The lookback re-reads the last few days, so
 # confirming tomorrow still lands; rerunning writes nothing new.
 OURA_WORKOUT_MIN_S = 300
-OURA_WORKOUT_PAD_S = 600
 OURA_WORKOUT_SETTLE_S = 2 * 3600
 OURA_WORKOUT_KEEP_DAYS = 30
 OURA_WORKOUT_NAMES = {"walking": "walk", "hiking": "hike", "yoga": "yoga"}
@@ -1830,6 +1838,7 @@ def oura_workouts_path():
 
 
 def oura_parse_dt(raw):
+    """Aware datetime in the hub's own zone, the zone log.tsv stamps use."""
     from datetime import datetime
     if not isinstance(raw, str) or not raw:
         return None
@@ -1838,40 +1847,57 @@ def oura_parse_dt(raw):
     except ValueError:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=ZoneInfo(OURA_TZ))
-    return dt.astimezone(ZoneInfo(OURA_TZ)).replace(tzinfo=None)
+        return None
+    return dt.astimezone()
 
 
-def oura_log_spans():
-    """Timed rows in log.tsv as (lo, hi, label) in naive local time."""
-    from datetime import datetime, timedelta
-    spans = []
-    for cols in _each_log_row():
-        if not _is_set_row(cols) or len(cols) < 6:
-            continue
-        try:
-            secs = int(float(cols[5]))
-            stamp = datetime.fromisoformat(cols[0])
-        except ValueError:
-            continue
-        if secs < OURA_WORKOUT_MIN_S:
-            continue
-        delta = timedelta(seconds=secs)
-        spans.append((stamp - delta, stamp + delta, "%s at %s" % (cols[1], cols[0][:16])))
-    return spans
-
-
-def oura_workout_name(activity):
+def oura_kind(activity):
     act = (activity or "workout").strip().lower().replace("_", " ")
     act = "".join(ch for ch in act if ch.isalnum() or ch == " ").strip() or "workout"
-    return OURA_WORKOUT_NAMES.get(act) or ("oura " + act)
+    return OURA_WORKOUT_NAMES.get(act) or act
 
 
-def oura_plan_workouts(rows, spans, seen, now):
-    """Decide each workout. Pure: returns [(row_summary, action, reason)]."""
+def oura_log_rows():
+    """Non-skip log rows as (stamp, secs, movement), stamps aware local."""
+    from datetime import datetime
+    out = []
+    for cols in _each_log_row():
+        if not _is_set_row(cols):
+            continue
+        try:
+            stamp = datetime.fromisoformat(cols[0]).astimezone()
+        except ValueError:
+            continue
+        try:
+            secs = int(float(cols[5])) if len(cols) > 5 and cols[5] else 0
+        except ValueError:
+            secs = 0
+        out.append((stamp, secs, cols[1]))
+    return out
+
+
+def oura_covered_by(start, end, kind, rows):
+    """The log row that already counts this workout, or None."""
     from datetime import timedelta
-    pad = timedelta(seconds=OURA_WORKOUT_PAD_S)
-    spans = list(spans)
+    want = (end - start).total_seconds()
+    for stamp, secs, movement in rows:
+        label = "%s at %s" % (movement, stamp.strftime("%Y-%m-%dT%H:%M"))
+        if secs >= OURA_WORKOUT_MIN_S:
+            need = 0.5 * min(want, secs)
+            for lo in (stamp, stamp - timedelta(seconds=secs)):
+                hi = lo + timedelta(seconds=secs)
+                shared = (min(end, hi) - max(start, lo)).total_seconds()
+                if shared >= need:
+                    return label
+        if kind in movement.lower() and \
+                start - timedelta(minutes=15) <= stamp <= end + timedelta(hours=3):
+            return label
+    return None
+
+
+def oura_plan_workouts(rows, log_rows, seen, now):
+    """Decide each workout. Pure: returns [(info, action, reason)]."""
+    log_rows = list(log_rows)
     out = []
     for row in sorted(rows, key=lambda r: str(r.get("start_datetime") or "")):
         wid = row.get("id")
@@ -1881,7 +1907,7 @@ def oura_plan_workouts(rows, spans, seen, now):
             "id": wid,
             "activity": row.get("activity"),
             "source": row.get("source"),
-            "start": start.isoformat(timespec="minutes") if start else None,
+            "start": start.strftime("%Y-%m-%dT%H:%M") if start else None,
             "minutes": round((end - start).total_seconds() / 60) if start and end else None,
         }
         if not isinstance(wid, str) or not wid or start is None or end is None or end <= start:
@@ -1900,33 +1926,34 @@ def oura_plan_workouts(rows, spans, seen, now):
         if (now - end).total_seconds() < OURA_WORKOUT_SETTLE_S:
             out.append((info, "wait", "ended under 2 h ago; Peloton sync goes first"))
             continue
-        hit = next((s for s in spans if s[0] < end + pad and start - pad < s[1]), None)
+        kind = oura_kind(row.get("activity"))
+        hit = oura_covered_by(start, end, kind, log_rows)
         if hit is not None:
-            out.append((info, "skip", "already logged: " + hit[2]))
+            out.append((info, "skip", "already logged: " + hit))
             continue
-        name = oura_workout_name(row.get("activity"))
+        name = kind if kind in OURA_WORKOUT_NAMES.values() else "oura " + kind
         info["text"] = "%s %d min" % (name, max(1, round(secs / 60)))
         info["at"] = start.strftime("%Y-%m-%d %H:%M")
         out.append((info, "import", "nothing in the log covers it"))
         # A second Oura row for the same session must not import twice.
-        spans.append((start, end, "%s at %s (this run)" % (name, info["at"])))
+        log_rows.append((start, secs, name + " (this run)"))
     return out
 
 
 def oura_import_workouts(days=3, dry_run=False):
-    from datetime import timedelta
-    client, err = oura_load_client()
-    if err:
-        return 400, {"ok": False, "error": err}
-    tokens, err = oura_access(client)
-    if err:
-        return 400, {"ok": False, "error": err}
-    if "workout" not in " ".join(oura_scopes_list(tokens)):
-        return 409, {"ok": False, "error": "oura token lacks the workout scope; ask Ben to re-authorize via GET /api/oura/authorize"}
+    from datetime import datetime, timedelta
     if not OURA_IMPORT_LOCK.acquire(blocking=False):
         return 409, {"ok": False, "error": "an Oura workout import is already running"}
     try:
-        now = oura_now_local().replace(tzinfo=None)
+        client, err = oura_load_client()
+        if err:
+            return 400, {"ok": False, "error": err}
+        tokens, err = oura_access(client)
+        if err:
+            return 400, {"ok": False, "error": err}
+        if "workout" not in " ".join(oura_scopes_list(tokens)):
+            return 409, {"ok": False, "error": "oura token lacks the workout scope; ask Ben to re-authorize via GET /api/oura/authorize"}
+        now = datetime.now().astimezone()
         start_date = (now.date() - timedelta(days=days)).isoformat()
         end_date = (now.date() + timedelta(days=1)).isoformat()
         rows, err = oura_get_collection(tokens, "workout", start_date, end_date)
@@ -1941,9 +1968,9 @@ def oura_import_workouts(days=3, dry_run=False):
             seen = (meta or {}).get("seen")
             if not isinstance(seen, dict):
                 seen = {}
-            cutoff = (now - timedelta(days=OURA_WORKOUT_KEEP_DAYS)).isoformat()
+            cutoff = (now - timedelta(days=OURA_WORKOUT_KEEP_DAYS)).strftime("%Y-%m-%dT%H:%M")
             seen = {k: v for k, v in seen.items() if isinstance(v, str) and v >= cutoff}
-            plan = oura_plan_workouts(rows, oura_log_spans(), seen, now)
+            plan = oura_plan_workouts(rows, oura_log_rows(), seen, now)
             result = {"ok": True, "dry_run": dry_run, "days": days,
                       "imported": [], "waiting": [], "skipped": [], "errors": []}
             for info, action, reason in plan:
@@ -1955,14 +1982,16 @@ def oura_import_workouts(days=3, dry_run=False):
                 elif dry_run:
                     result["imported"].append(entry)
                 else:
+                    size = _log_size()
                     status, body = _log_sets({"text": info["text"], "at": info["at"]})
                     if status == 422:
                         status, body = _log_sets({"text": info["text"], "at": info["at"], "new": True})
-                    if status == 200:
+                    # gtg can exit 0 on a failed append; only a grown log counts.
+                    if status == 200 and _log_size() > size:
                         seen[info["id"]] = info["start"]
                         result["imported"].append(entry)
                     else:
-                        entry["error"] = (body or {}).get("error") or "log failed"
+                        entry["error"] = (body or {}).get("error") or "log row not written"
                         result["errors"].append(entry)
             if not dry_run:
                 oura_write_private(oura_workouts_path(),

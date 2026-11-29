@@ -263,15 +263,22 @@ class H(BaseHTTPRequestHandler):
             return
         if path == "/v2/usercollection/workout":
             # Yesterday, so every row is past the 2 h settle window.
+            # Oura sends UTC-offset stamps; New York wall time, either season.
+            from datetime import datetime as _dt
+            from zoneinfo import ZoneInfo as _Z
+
+            def at(t):
+                return _dt.fromisoformat(yday + "T" + t).replace(tzinfo=_Z("America/New_York")).isoformat()
+
             def w(wid, act, src, t0, t1):
                 return {"id": wid, "activity": act, "source": src, "day": yday,
-                        "start_datetime": yday + "T" + t0 + ":00.000-05:00",
-                        "end_datetime": yday + "T" + t1 + ":00.000-05:00",
+                        "start_datetime": at(t0), "end_datetime": at(t1),
                         "intensity": "easy", "label": None, "calories": 100}
             rows = [
                 w("w-walk", "walking", "confirmed", "10:00", "10:30"),
                 w("w-walk-dup", "walking", "workout_heart_rate", "10:05", "10:25"),
                 w("w-ride", "cycling", "confirmed", "12:00", "12:30"),
+                w("w-after-ride", "walking", "confirmed", "12:37", "13:00"),
                 w("w-auto", "walking", "autodetected", "15:00", "15:20"),
                 w("w-hand", "walking", "manual", "17:55", "18:20"),
                 w("w-short", "walking", "confirmed", "20:00", "20:03"),
@@ -708,8 +715,8 @@ wk() {
     -H 'Content-Type: application/json' -d "$1" "$BASE/api/oura/workouts"
 }
 is "oura workouts dry run is 200" "$(wk '{"dry_run": true}')" "200"
-json_ok "  dry run: only the uncovered walk would import" "$TMP/body" \
-  '[w["id"] for w in d["imported"]]==["w-walk"] and d["imported"][0]["text"]=="walk 30 min" and d["dry_run"] is True'
+json_ok "  dry run: the walk and the separate post-ride walk would import" "$TMP/body" \
+  '[w["id"] for w in d["imported"]]==["w-walk", "w-after-ride"] and d["imported"][0]["text"]=="walk 30 min" and d["dry_run"] is True'
 json_ok "  peloton ride and hand-logged walk are skipped as logged" "$TMP/body" \
   '(lambda s: "peloton cycling" in s["w-ride"] and "walk at" in s["w-hand"] and "this run" in s["w-walk-dup"] and "5 min" in s["w-short"])({w["id"]: w["reason"] for w in d["skipped"]})'
 json_ok "  unconfirmed autodetected walk waits" "$TMP/body" \
@@ -718,15 +725,15 @@ is "  dry run wrote nothing" "$(rows)" "$before"
 is "  dry run kept no ids" "$(test -f "$GTG_STATE_DIR/oura-workouts.json" && echo yes || echo no)" "no"
 
 is "oura workouts import is 200" "$(wk '{}')" "200"
-json_ok "  imported the one walk" "$TMP/body" '[w["id"] for w in d["imported"]]==["w-walk"] and d["ok"] is True'
-is "  one row added" "$(rows)" "$((before + 1))"
+json_ok "  imported the two uncovered walks" "$TMP/body" '[w["id"] for w in d["imported"]]==["w-walk", "w-after-ride"] and d["ok"] is True'
+is "  two rows added" "$(rows)" "$((before + 2))"
 is "  walk row at its start, 30 min" "$(grep -c "^${YDAY}T10:00.*walk.*1800" "$GTG_STATE_DIR/log.tsv")" "1"
 is "  ids file mode 600" "$(stat -f '%Lp' "$GTG_STATE_DIR/oura-workouts.json")" "600"
 
 is "oura workouts rerun is 200" "$(wk '{}')" "200"
 json_ok "  rerun imports nothing" "$TMP/body" \
   'd["imported"]==[] and any(w["id"]=="w-walk" and "already imported" in w["reason"] for w in d["skipped"])'
-is "  rerun added no rows" "$(rows)" "$((before + 1))"
+is "  rerun added no rows" "$(rows)" "$((before + 2))"
 
 is "oura workouts bad days is 400" "$(wk '{"days": 99}')" "400"
 /usr/bin/python3 - "$GTG_CONF_DIR/oura-tokens.json" <<'NOSCOPE'
@@ -738,7 +745,7 @@ json.dump(d, open(p, "w"))
 NOSCOPE
 is "oura workouts without workout scope is 409" "$(wk '{}')" "409"
 json_ok "  and says to re-authorize" "$TMP/body" '"re-authorize" in d["error"]'
-is "  and logged nothing" "$(rows)" "$((before + 1))"
+is "  and logged nothing" "$(rows)" "$((before + 2))"
 
 unset GTG_OURA_API GTG_OURA_AUTH GTG_OURA_STUB_PORT GTG_OURA_STUB_DAY
 
