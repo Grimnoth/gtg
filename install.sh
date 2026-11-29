@@ -34,7 +34,7 @@ load_agent() { # LABEL SRC_PLIST [SUFFIX]
 # bar, no speech: those stay on the laptop that is in the room.
 if [ "${1:-}" = hub ]; then
   mkdir -p "$CONF_DIR" "$STATE_DIR" "$HOME/Library/LaunchAgents"
-  chmod +x "$REPO/bin/gtg" "$REPO/bin/gtg-nudge" "$REPO/bin/gtg-page" "$REPO/bin/gtg-interpret" "$REPO/bin/gtg-gcal" "$REPO/bin/gtg-route"
+  chmod +x "$REPO/bin/gtg" "$REPO/bin/gtg-nudge" "$REPO/bin/gtg-page" "$REPO/bin/gtg-interpret" "$REPO/bin/gtg-gcal" "$REPO/bin/gtg-route" "$REPO/bin/gtg-oura-workouts"
   [ -f "$REPO/bin/gtg-server" ] && chmod +x "$REPO/bin/gtg-server"
   if [ ! -f "$CONF_DIR/plan.txt" ]; then
     cp "$REPO/plan.example.txt" "$CONF_DIR/plan.txt"
@@ -59,6 +59,9 @@ if [ "${1:-}" = hub ]; then
   route_plist="$REPO/launchd/com.grimnoth.gtg.route.plist"
   [ -f "$route_plist" ] || { echo "missing $route_plist" >&2; exit 1; }
   load_agent com.grimnoth.gtg.route "$route_plist" " (fires at :22 and :52)"
+  oura_plist="$REPO/launchd/com.grimnoth.gtg.ouraworkouts.plist"
+  [ -f "$oura_plist" ] || { echo "missing $oura_plist" >&2; exit 1; }
+  load_agent com.grimnoth.gtg.ouraworkouts "$oura_plist" " (Oura workouts, 4x a day)"
   echo
   echo "Done. This machine is the hub: log, calendar, server. No nudges here."
   exit 0

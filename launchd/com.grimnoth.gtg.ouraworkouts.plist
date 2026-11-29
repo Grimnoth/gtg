@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.grimnoth.gtg.ouraworkouts</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__HOME__/src/personal/gtg/bin/gtg-oura-workouts</string>
+  </array>
+
+  <!-- Four times a day at :37, off the Peloton sync's :00. Each run looks
+       back three days, so a walk confirmed in Oura the next morning still
+       lands, and a run that finds it already logged writes nothing. -->
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Hour</key><integer>8</integer><key>Minute</key><integer>37</integer></dict>
+    <dict><key>Hour</key><integer>12</integer><key>Minute</key><integer>37</integer></dict>
+    <dict><key>Hour</key><integer>17</integer><key>Minute</key><integer>37</integer></dict>
+    <dict><key>Hour</key><integer>22</integer><key>Minute</key><integer>37</integer></dict>
+  </array>
+
+  <key>StandardOutPath</key>
+  <string>__HOME__/.local/state/gtg/oura-workouts.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/.local/state/gtg/oura-workouts.log</string>
+</dict>
+</plist>
