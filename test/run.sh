@@ -2158,6 +2158,57 @@ is "  and gives up after 15 minutes" "$(grep -c 'giving up after 900' "$TMP/dial
 is "  with no routing line" "$(printf '%s\n' "$out" | grep -c 'routed:')" "0"
 is "  snooze leaves the slot unstamped" "$(stamp_set)" "no"
 
+# STYLE=notify: a banner from GTGNotify, the modal only as a fallback.
+cat >"$TMP/bin/fake-notify" <<'STUB'
+#!/bin/bash
+a="$*"; printf '%s\n' "${a//$'\n'/ }" >>"$GTG_NOTIFY_LOG"
+printf '%s' "${NOTIFY_ANSWER:-Snooze}"
+exit "${NOTIFY_RC:-0}"
+STUB
+chmod +x "$TMP/bin/fake-notify"
+export GTG_NOTIFY_LOG="$TMP/notify-log"
+notify_n() { if [ -f "$GTG_NOTIFY_LOG" ]; then wc -l <"$GTG_NOTIFY_LOG" | tr -d ' '; else echo 0; fi; }
+route_plan
+sed -i '' 's/^STYLE=.*/STYLE=notify/' "$GTG_CONF_DIR/plan.txt"
+route_clear
+rm -f "$GTG_NOTIFY_LOG"; : >"$TMP/dialog-n"; rm -f "$TMP/dialog-log"
+export GTG_DIALOG=snooze IDLE_A=0 GTG_NOTIFY_BIN="$TMP/bin/fake-notify" NOTIFY_ANSWER=Snooze NOTIFY_RC=0
+out=$(./bin/gtg-nudge 2>&1)
+is "notify: a banner is posted" "$(notify_n)" "1"
+is "  and no modal opens" "$(dialog_n)" "0"
+is "  with the nudge title and the dialog timeout" \
+  "$(grep -c -- '--title GTG .*--timeout 900' "$GTG_NOTIFY_LOG")" "1"
+is "  a banner Snooze is a snooze" "$(printf '%s\n' "$out" | grep -c ' snoozed')" "1"
+rm -f "$GTG_NOTIFY_LOG"
+NOTIFY_ANSWER="Did it"
+out=$(./bin/gtg-nudge 2>&1)
+is "notify: Log it logs the recommended set" "$(printf '%s\n' "$out" | grep -c ' logged: ')" "1"
+is "  and stamps the slot" "$(stamp_set)" "yes"
+rm -f "$GTG_STATE_DIR/last-nudge" "$GTG_NOTIFY_LOG"; : >"$TMP/dialog-n"; rm -f "$TMP/dialog-log"
+NOTIFY_RC=2
+out=$(./bin/gtg-nudge 2>&1)
+is "notify not allowed: falls back to the modal" "$(dialog_n)" "1"
+is "  and says why" "$(printf '%s\n' "$out" | grep -c 'banner not allowed')" "1"
+rm -f "$GTG_STATE_DIR/last-nudge"; : >"$TMP/dialog-n"; rm -f "$TMP/dialog-log"
+GTG_NOTIFY_BIN="$TMP/bin/not-built" NOTIFY_RC=0
+out=$(./bin/gtg-nudge 2>&1)
+is "notify not built: falls back to the modal" "$(dialog_n)" "1"
+is "  and says so" "$(printf '%s\n' "$out" | grep -c 'GTGNotify is not built')" "1"
+# Helper output is trusted only on a clean exit and as exactly one answer
+# word: the shell logs a set for any other text.
+GTG_NOTIFY_BIN="$TMP/bin/fake-notify"
+for bad in "NOTIFY_ANSWER=Did it NOTIFY_RC=1" "NOTIFY_ANSWER=Snooze__TIMEOUT__ NOTIFY_RC=0" "NOTIFY_ANSWER=Did_it NOTIFY_RC=0"; do
+  rm -f "$GTG_STATE_DIR/last-nudge" "$GTG_NOTIFY_LOG"; : >"$TMP/dialog-n"; rm -f "$TMP/dialog-log"
+  case "$bad" in
+    *"Did it"*) NOTIFY_ANSWER="Did it" ;; *Snooze__*) NOTIFY_ANSWER="Snooze__TIMEOUT__" ;; *) NOTIFY_ANSWER="Did_it" ;;
+  esac
+  NOTIFY_RC=${bad##*NOTIFY_RC=}
+  out=$(./bin/gtg-nudge 2>&1)
+  is "notify output [$NOTIFY_ANSWER rc=$NOTIFY_RC] logs no set" "$(printf '%s\n' "$out" | grep -c ' logged: ')" "0"
+  is "  and is a failed display" "$(printf '%s\n' "$out" | grep -c 'dialog did not display')" "1"
+done
+unset GTG_NOTIFY_BIN NOTIFY_RC NOTIFY_ANSWER
+
 route_plan
 printf 'HUB=mini\n' >>"$GTG_CONF_DIR/plan.txt"
 route_clear

@@ -1,0 +1,31 @@
+#!/bin/bash
+# Builds bin/GTGNotify.app from bin/GTGNotify.swift: a bundle with its own id
+# (so macOS gives it its own notification permission), ad-hoc signed. Compiled
+# on this machine for the same reason gtg-listen is: the source is the record.
+# Prints the path of the executable on success.
+set -eu
+bin=$(cd "$(dirname "$0")" && pwd)
+app="$bin/GTGNotify.app"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/GTGNotify.app/Contents/MacOS"
+cat >"$tmp/GTGNotify.app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.grimnoth.gtg.notify</string>
+  <key>CFBundleName</key><string>GTGNotify</string>
+  <key>CFBundleDisplayName</key><string>GTGNotify</string>
+  <key>CFBundleExecutable</key><string>GTGNotify</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>LSUIElement</key><true/>
+</dict></plist>
+PLIST
+swiftc -O -swift-version 5 -o "$tmp/GTGNotify.app/Contents/MacOS/GTGNotify" "$bin/GTGNotify.swift"
+codesign --force --sign - "$tmp/GTGNotify.app"
+# Swapped in only now that it built and signed.
+rm -rf "$app"
+mv "$tmp/GTGNotify.app" "$app"
+printf '%s\n' "$app/Contents/MacOS/GTGNotify"

@@ -221,6 +221,15 @@ dismiss_dialog() {
     bash -c "$GTG_DISMISS_CMD" 2>/dev/null
     return
   fi
+  # A banner has no window to press: ending GTGNotify removes it and it
+  # answers Snooze, the same word the press would have produced.
+  local p
+  p=$(cat "$DIALOG_PID" 2>/dev/null)
+  case "$p" in ''|*[!0-9]*) ;; *)
+    case "$(ps -p "$p" -o command= 2>/dev/null)" in
+      *GTGNotify*) kill "$p" 2>/dev/null && printf 1 || printf 0; return ;;
+    esac ;;
+  esac
   [ -n "${HS:-}" ] || { printf '0'; return; }
   "$HS" -t 5 -c "$DISMISS_LUA" 2>/dev/null | tail -1
 }
@@ -649,6 +658,33 @@ osa() {
   rm -f "$out"
 }
 
+# STYLE=notify: a Notification Center banner from GTGNotify.app, which has its
+# own bundle id and so its own notification permission (see gtg-notify-build).
+# Same contract as osa(): pid, exit status and stderr land in the DIALOG_ files,
+# the answer is stdout. Exit status 2 means notifications are not allowed for
+# it and nothing was shown, so the caller falls back to the modal.
+NOTIFY_BIN=${GTG_NOTIFY_BIN:-$(dirname "$0")/GTGNotify.app/Contents/MacOS/GTGNotify}
+notify_ask() {
+  local out pid rc=0
+  out=$(mktemp)
+  "$NOTIFY_BIN" --title "$title" --message "$1" --timeout "$DIALOG_TIMEOUT" \
+    >"$out" 2>"$DIALOG_ERR" &
+  pid=$!
+  printf '%s' "$pid" >"$DIALOG_PID"
+  wait "$pid" 2>/dev/null || rc=$?
+  printf '%s' "$rc" >"$DIALOG_RC"
+  rm -f "$DIALOG_PID"
+  # Only a clean exit and exactly one of the four words counts. Anything else
+  # is empty, i.e. a display failure: the answer handling below logs a set for
+  # any other text, so stray output must never reach it.
+  if [ "$rc" -eq 0 ]; then
+    case "$(cat "$out")" in
+      "Did it"|"Snooze"|"Other..."|"__TIMEOUT__") cat "$out" ;;
+    esac
+  fi
+  rm -f "$out"
+}
+
 # One recommendation and one button, rather than a menu to weigh. The rotation
 # already put the right movement on top, so the default answer is nearly always
 # correct; alternatives are named in the message and reachable via Other...
@@ -719,7 +755,23 @@ $PLAN_NOTE"
       watch_elsewhere 2>/dev/null &
       watcher=$! ;;
   esac
-  answer=$(osa "$(alert_for "$msg")")
+  if [ "$style" = notify ] && [ -x "$NOTIFY_BIN" ]; then
+    answer=$(notify_ask "$msg")
+    if [ "$(cat "$DIALOG_RC" 2>/dev/null)" = 2 ]; then
+      note "banner not allowed (System Settings > Notifications > GTGNotify); showing the dialog"
+      # The watcher above was bound to the helper's pid; rebind it to the modal.
+      if [ -n "$watcher" ]; then
+        pkill -P "$watcher" 2>/dev/null || true
+        kill "$watcher" 2>/dev/null || true
+        watch_elsewhere 2>/dev/null &
+        watcher=$!
+      fi
+      answer=$(osa "$(alert_for "$msg")")
+    fi
+  else
+    [ "$style" != notify ] || note "GTGNotify is not built (bin/gtg-notify-build); showing the dialog"
+    answer=$(osa "$(alert_for "$msg")")
+  fi
   if [ -n "$watcher" ]; then
     pkill -P "$watcher" 2>/dev/null || true
     kill "$watcher" 2>/dev/null || true
@@ -740,7 +792,7 @@ $PLAN_NOTE"
   # empty answer and left the window up, and a second press closed it. So an
   # empty answer after a set landed elsewhere is that, not a failed display:
   # press again to clear the orphan, and never hand the hour to the phone.
-  dialog_err=$(head -c 200 "$DIALOG_ERR" 2>/dev/null | tr '\n' ' ')
+  dialog_err=$(tr '\n' ' ' <"$DIALOG_ERR" 2>/dev/null | tail -c 400)
   dialog_err="rc=$(cat "$DIALOG_RC" 2>/dev/null)${dialog_err:+ $dialog_err}"
   # 2026-10-02, three times: the dialog died with no answer in the same
   # moment Ben logged from the phone, before the watcher's next poll, and the

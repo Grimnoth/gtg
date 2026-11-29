@@ -833,6 +833,16 @@ A modal window is an ordinary window. No notification permission, no Focus
 suppression, no auto-dismiss after five seconds. `STYLE=banner` still exists in
 the plan file for reference, but expect it to show nothing.
 
+`STYLE=notify` is the exception that works: `bin/GTGNotify.app` is a small
+ad-hoc-signed bundle (`bin/gtg-notify-build`, run by `install.sh`) with its own
+bundle id, so it has its own notification permission and `ncprefs` entry. It
+posts a banner with **Log it / Snooze / Other...** buttons and prints the same
+answer words the modal does, so the rest of `gtg-nudge` is shared. Clicking the
+body or swiping it away counts as Snooze, never as a logged set. One-time setup:
+run it once, click Allow, then in System Settings > Notifications > GTGNotify
+choose **Alerts** so the buttons stay until used. If it is missing or not
+allowed, the nudge falls back to the modal and says so in the log.
+
 ## The history page
 
 `gtg page` renders `log.tsv` to `~/.local/state/gtg/history.html` and opens it:
