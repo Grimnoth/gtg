@@ -1820,8 +1820,8 @@ def api_oura_refresh(query, body):
 #   - a timed log row (>= 5 min, any movement) shares at least half of the
 #     shorter of the two spans. A row's stamp is its start (Peloton, @time) or
 #     its end (typed after), so both readings are tried, or
-#   - a non-Peloton row of the same kind (walk, hike, ride, run, ...; whole
-#     words, any duration) is stamped from 15 min before it starts to 3 h
+#   - a row of the same kind (walk, hike, ride, run, ...; whole words, any
+#     duration, Peloton too) is stamped from 15 min before it starts to 3 h
 #     after it ends: a hand log typed late or with a rough duration.
 # Peloton rows are always start-stamped, so only that reading applies to them.
 # When unsure, it skips: a missed walk is cheaper than a double count.
@@ -1905,7 +1905,7 @@ def oura_covered_by(start, end, kind, rows):
                 shared = (min(end, hi) - max(start, lo)).total_seconds()
                 if shared >= need:
                     return label
-        if not peloton and kind_words & set(words) and \
+        if kind_words & set(words) and \
                 start - timedelta(minutes=15) <= stamp <= end + timedelta(hours=3):
             return label
     return None
@@ -2004,9 +2004,9 @@ def oura_import_workouts(days=3, dry_run=False):
                     result["imported"].append(entry)
                 else:
                     had = oura_rows_at(info["at"])
-                    status, body = _log_sets({"text": info["text"], "at": info["at"]})
-                    if status == 422:
-                        status, body = _log_sets({"text": info["text"], "at": info["at"], "new": True})
+                    # new: log under the name as typed. Otherwise gtg's resolver
+                    # may turn "walk" into the only known match, "peloton walking".
+                    status, body = _log_sets({"text": info["text"], "at": info["at"], "new": True})
                     # gtg can exit 0 on a failed append; only a new row at this
                     # minute counts (another writer may grow the log meanwhile).
                     if status == 200 and oura_rows_at(info["at"]) > had:

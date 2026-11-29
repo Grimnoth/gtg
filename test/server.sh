@@ -728,6 +728,7 @@ is "oura workouts import is 200" "$(wk '{}')" "200"
 json_ok "  imported the two uncovered walks" "$TMP/body" '[w["id"] for w in d["imported"]]==["w-walk", "w-after-ride"] and d["ok"] is True'
 is "  two rows added" "$(rows)" "$((before + 2))"
 is "  walk row at its start, 30 min" "$(grep -c "^${YDAY}T10:00.*walk.*1800" "$GTG_STATE_DIR/log.tsv")" "1"
+is "  logged under the plain name walk" "$(awk -F'\t' -v d="${YDAY}T12:37" 'index($1, d) == 1 {print $2}' "$GTG_STATE_DIR/log.tsv")" "walk"
 is "  ids file mode 600" "$(stat -f '%Lp' "$GTG_STATE_DIR/oura-workouts.json")" "600"
 
 is "oura workouts rerun is 200" "$(wk '{}')" "200"
