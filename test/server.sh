@@ -427,6 +427,39 @@ else
   bad "  agent.md mentions energy" "$(grep -n energy "$TMP/agent" | head -3)" "/api/energy"
 fi
 
+if grep -qiE '[A-Za-z0-9.-]+\.ts\.net' "$TMP/agent"; then
+  bad "  agent.md has no real tailnet hostname" "$(grep -iE '[A-Za-z0-9.-]+\.ts\.net' "$TMP/agent" | head -3)" "only the <hub>.<tailnet>.ts.net placeholder"
+else
+  ok "  agent.md has no real tailnet hostname"
+fi
+
+# Tracked and non-ignored untracked files. ship runs tests before git add -A,
+# so an untracked leak would otherwise pass and then be published. The
+# <hub>.<tailnet>.ts.net placeholder does not match this pattern. DNS is
+# case-insensitive; git grep exit 1 is "no matches", anything else is a
+# failed scan, not a clean tree.
+ts_net_pat='[A-Za-z0-9.-]+\.ts\.net'
+git -C "$REPO" grep -I -i -n -E "$ts_net_pat" -- . >"$TMP/ts-net-hits" 2>"$TMP/ts-net-err"
+rc=$?
+if [ "$rc" -eq 1 ]; then
+  : >"$TMP/ts-net-hits"
+elif [ "$rc" -ne 0 ]; then
+  bad "no real tailnet hostname in the tree" "git grep failed ($rc): $(tr '\n' ' ' <"$TMP/ts-net-err")" "scan ran"
+else
+  :
+fi
+if [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; then
+  while IFS= read -r -d '' f; do
+    [ -f "$f" ] || continue
+    grep -I -i -n -E "$ts_net_pat" -- "$f" >>"$TMP/ts-net-hits" || true
+  done < <(git -C "$REPO" ls-files -z --others --exclude-standard)
+  if [ -s "$TMP/ts-net-hits" ]; then
+    bad "no real tailnet hostname in the tree" "$(head -c 400 "$TMP/ts-net-hits")" "only the <hub>.<tailnet>.ts.net placeholder"
+  else
+    ok "no real tailnet hostname in the tree"
+  fi
+fi
+
 # --- Oura energy (stubbed; never hits api.ouraring.com) ---------------------
 
 code=$(curl -s -o "$TMP/body" -w '%{http_code}' --max-time 15 \
@@ -441,6 +474,27 @@ is "energy without client is 200" "$code" "200"
 json_ok "  disconnected, no invented scores" "$TMP/body" \
   'd["ok"] is False and d["connected"] is False and d["readiness"]["score"] is None and d["coaching"]["band"]=="unknown" and "oura-client.json" in (d["error"] or "")'
 
+/usr/bin/python3 -c '
+import json, os
+path = os.path.join(os.environ["GTG_CONF_DIR"], "oura-client.json")
+payload = {"client_id": "test-client", "client_secret": "test-secret"}
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.write(fd, json.dumps(payload).encode())
+os.close(fd)
+'
+code=$(curl -s -o "$TMP/body" -w '%{http_code}' --max-time 15 \
+  "${AUTH[@]}" "$BASE/api/oura/authorize")
+is "authorize without redirect_uri is 400" "$code" "400"
+json_ok "  missing redirect_uri is explicit" "$TMP/body" \
+  'd["ok"] is False and d["authorize_url"] is None and "redirect_uri" in (d["error"] or "")'
+code=$(curl -s -o "$TMP/body" -w '%{http_code}' --max-time 15 \
+  "${AUTH[@]}" "$BASE/api/energy")
+is "energy without redirect_uri still 200" "$code" "200"
+json_ok "  energy fails clearly, no invented scores" "$TMP/body" \
+  'd["ok"] is False and d["connected"] is False and d["readiness"]["score"] is None and "redirect_uri" in (d["error"] or "")'
+code=$(curl -s -o "$TMP/body" -w '%{http_code}' --max-time 15 \
+  "${AUTH[@]}" "$BASE/api/summary?period=status")
+is "the rest of the server still runs" "$code" "200"
 
 /usr/bin/python3 -c '
 import json, os, sys

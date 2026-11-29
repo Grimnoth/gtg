@@ -204,9 +204,11 @@ him to connect; do not guess energy.
 ### How Ben connects Oura
 
 1. Register a personal app at [Oura Cloud](https://cloud.ouraring.com/oauth/applications) with redirect URI
-   `https://bens-mac-mini.twin-viper.ts.net/gtg/oura/callback` and scope `daily`.
-2. On the hub Mini, write `~/.config/gtg/oura-client.json` (mode 600) with
-   `client_id`, `client_secret`, and that `redirect_uri`.
+   `https://<hub>.<tailnet>.ts.net/gtg/oura/callback` and scope `daily`.
+2. On the hub, write `~/.config/gtg/oura-client.json` (mode 600) with
+   `client_id`, `client_secret`, and that `redirect_uri`. The server has no
+   built-in default; if `redirect_uri` is missing, Oura auth fails and the
+   rest of the hub keeps running.
 3. Check status, then open the authorize URL in a browser on Tailscale:
 
 ```sh

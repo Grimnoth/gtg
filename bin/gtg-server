@@ -62,7 +62,6 @@ OURA_SCOPE = "daily"
 OURA_STATE_TTL = 600
 OURA_CACHE_TTL = 45 * 60
 OURA_TZ = "America/New_York"
-OURA_REDIRECT_DEFAULT = "https://bens-mac-mini.twin-viper.ts.net/gtg/oura/callback"
 OURA_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 OURA_STATES = {}
 OURA_LOCK = threading.Lock()
@@ -1026,6 +1025,10 @@ def authorized(header):
 # Personal OAuth (authorization code + refresh). Client secrets stay in
 # ~/.config/gtg/oura-client.json; tokens in oura-tokens.json. The energy
 # snapshot for the bot is cached under STATE_DIR so /api/energy stays cheap.
+# redirect_uri is required in oura-client.json (the address registered with
+# Oura, typically https://<hub>.<tailnet>.ts.net/gtg/oura/callback). There is
+# no default; if it is missing, Oura auth fails clearly and the rest of the
+# server keeps running.
 
 
 def oura_api_base():

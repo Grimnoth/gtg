@@ -307,6 +307,12 @@ mini.
 Agents use `https://<hub>.<tailnet>.ts.net/gtg`. The token, the
 routes and the text to send are in `docs/agent.md`.
 
+Oura's OAuth redirect URI lives in `~/.config/gtg/oura-client.json` on the
+hub, as `redirect_uri`. Use `https://<hub>.<tailnet>.ts.net/gtg/oura/callback`,
+matching the URI registered with Oura. The server has no built-in default;
+if it is unset, Oura connect and refresh fail clearly and the rest of the
+hub keeps running.
+
 ## Where the nudge goes
 
 One ping per waking hour, delivered where you actually are. The laptop when
@@ -1083,7 +1089,7 @@ than a reminder system that quietly stops reminding and takes a week to notice.
 | `~/.local/state/gtg/outbox.tsv` | Sets the hub has not accepted yet. |
 | `~/.config/gtg/token` | Bearer token for the hub's HTTP server. `install.sh hub` creates it. On a laptop, copy it once by hand; `install.sh` does not. |
 | `~/.config/gtg/grok-webhook` | Hub only. Line 1 the phone webhook URL, line 2 the key. Mode 600. You write it. Never committed. |
-| `~/.config/gtg/oura-client.json` | Hub only. Oura OAuth app `{client_id, client_secret, redirect_uri}`. Mode 600. Never committed. |
+| `~/.config/gtg/oura-client.json` | Hub only. Oura OAuth app `{client_id, client_secret, redirect_uri}`. `redirect_uri` is required (typically `https://<hub>.<tailnet>.ts.net/gtg/oura/callback`); there is no server default. Mode 600. Never committed. |
 | `~/.config/gtg/oura-tokens.json` | Hub only. Written after Oura OAuth succeeds. Mode 600. Never committed. |
 | `~/.local/state/gtg/oura-energy.json` | Hub only. Cached `/api/energy` snapshot for the bot. |
 | `~/.local/state/gtg/slots.tsv` | Hub only. Who owns each hour: `laptop`, `phone`, `handoff`, `skip`, `answered`. |
