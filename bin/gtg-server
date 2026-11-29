@@ -2004,8 +2004,10 @@ def oura_import_workouts(days=3, dry_run=False):
                     result["imported"].append(entry)
                 else:
                     had = oura_rows_at(info["at"])
-                    # new: log under the name as typed. Otherwise gtg's resolver
-                    # may turn "walk" into the only known match, "peloton walking".
+                    # new lets a first "oura <activity>" log as typed. A known
+                    # exact name (walk, hike, yoga on the hub) always wins; on a
+                    # hub with no plain "walk" yet, gtg may resolve it to the
+                    # only partial match instead.
                     status, body = _log_sets({"text": info["text"], "at": info["at"], "new": True})
                     # gtg can exit 0 on a failed append; only a new row at this
                     # minute counts (another writer may grow the log meanwhile).
