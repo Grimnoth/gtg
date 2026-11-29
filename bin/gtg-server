@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -1819,9 +1820,9 @@ def api_oura_refresh(query, body):
 #   - a timed log row (>= 5 min, any movement) shares at least half of the
 #     shorter of the two spans. A row's stamp is its start (Peloton, @time) or
 #     its end (typed after), so both readings are tried, or
-#   - a row of the same kind (walk, hike, ride, run, ...; whole words, and
-#     untimed or >= 5 min) is stamped from 15 min before it starts to 3 h
-#     after it ends: a hand log typed late, with or without a duration.
+#   - a non-Peloton row of the same kind (walk, hike, ride, run, ...; whole
+#     words, any duration) is stamped from 15 min before it starts to 3 h
+#     after it ends: a hand log typed late or with a rough duration.
 # Peloton rows are always start-stamped, so only that reading applies to them.
 # When unsure, it skips: a missed walk is cheaper than a double count.
 # Unconfirmed autodetected activity waits for Ben to confirm it in Oura. A
@@ -1892,18 +1893,19 @@ def oura_covered_by(start, end, kind, rows):
     kind_words = set(OURA_KIND_WORDS.get(kind) or kind.split())
     for stamp, secs, movement in rows:
         label = "%s at %s" % (movement, stamp.strftime("%Y-%m-%dT%H:%M"))
-        words = movement.lower().split()
+        words = re.findall(r"[a-z]+", movement.lower())
+        peloton = bool(words) and words[0] == "peloton"
         if secs >= OURA_WORKOUT_MIN_S:
             need = 0.5 * min(want, secs)
             readings = [stamp]
-            if not words or words[0] != "peloton":
+            if not peloton:
                 readings.append(stamp - timedelta(seconds=secs))
             for lo in readings:
                 hi = lo + timedelta(seconds=secs)
                 shared = (min(end, hi) - max(start, lo)).total_seconds()
                 if shared >= need:
                     return label
-        if (secs == 0 or secs >= OURA_WORKOUT_MIN_S) and kind_words & set(words) and \
+        if not peloton and kind_words & set(words) and \
                 start - timedelta(minutes=15) <= stamp <= end + timedelta(hours=3):
             return label
     return None
