@@ -574,13 +574,23 @@ log_append() {
   /usr/bin/lockf -k "$LOG_LOCK" sh -c 'printf "%s\n" "$1" >>"$2"' _ "$1" "$LOG"
 }
 
+# ingest's append: skip a line already in the log or retired by an edit or
+# delete, and decide that under the same lock the append and the hub's
+# rewrite take. 0 appended, 3 already there or retired, else a failed write.
+log_append_new() {
+  /usr/bin/lockf -k "$LOG_LOCK" sh -c '
+    if [ -s "$2" ] && grep -Fxq -e "$1" "$2"; then exit 3; fi
+    if [ -s "$3" ] && grep -Fxq -e "$1" "$3"; then exit 3; fi
+    printf "%s\n" "$1" >>"$2"' _ "$1" "$LOG" "$RETIRED"
+}
+
 record() {
   local ts row hub
   ts="${GTG_AT:-$(date '+%Y-%m-%dT%H:%M:%S')}"
   # One string, appended twice. Rebuilding the outbox row later is how an
   # empty field would get lost, and the hub's idempotency key is these bytes.
   row=$(printf '%s\t%s\t%s\t%s\t%s\t%s' "$ts" "$1" "$2" "$3" "${4:-}" "${5:-}")
-  log_append "$row"
+  log_append "$row" || { echo "could not write $LOG" >&2; return 1; }
   hub=$(cfg HUB)
   if [ -n "$hub" ]; then
     /usr/bin/lockf -k "$QUEUE_LOCK" sh -c 'printf "%s\n" "$1" >>"$2"' _ "$row" "$OUTBOX"
@@ -959,7 +969,7 @@ hub_pull() {
 # awk counts fields because `IFS=$'\t' read` collapses the empty ones, which
 # is how a timed set once became "dead hang xhome".
 ingest_rows() {
-  local line nf ts canon n=0 m=0 bad=0 reps mov where wt secs
+  local line nf ts canon n=0 m=0 bad=0 rc reps mov where wt secs
   while IFS= read -r line || [ -n "${line:-}" ]; do
     line=${line%$'\r'}
     nf=$(printf '%s' "$line" | awk -F'\t' '{print NF}')
@@ -974,12 +984,15 @@ ingest_rows() {
       bad=$((bad + 1))
       continue
     fi
-    if { [ -s "$LOG" ] && grep -Fxq -e "$line" "$LOG"; } \
-       || { [ -s "$RETIRED" ] && grep -Fxq -e "$line" "$RETIRED"; }; then
+    rc=0; log_append_new "$line" || rc=$?
+    if [ "$rc" -eq 3 ]; then
       m=$((m + 1))
       continue
+    elif [ "$rc" -ne 0 ]; then
+      printf 'not written: %s\n' "$line" >&2
+      bad=$((bad + 1))
+      continue
     fi
-    log_append "$line"
     n=$((n + 1))
     reps=$(printf '%s' "$line" | awk -F'\t' '{print $3}')
     if [ "$reps" != skip ] && [ -z "${GTG_NO_CALENDAR:-}" ]; then

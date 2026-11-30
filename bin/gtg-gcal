@@ -271,7 +271,9 @@ def events_url(cal_id):
     return "%s/calendars/%s/events" % (api_base(), quote(cal_id, safe=""))
 
 
-def events_with(token, cal_id, summary, time_min, time_max):
+def events_with(token, cal_id, summary, time_min, time_max, where):
+    """GTG's own events for one set: same title in that minute, and the place
+    GTG writes into location or description, so a hand-made event survives."""
     qs = urlencode({"timeMin": time_min, "timeMax": time_max, "singleEvents": "true"})
     req = urllib.request.Request("%s?%s" % (events_url(cal_id), qs), method="GET")
     req.add_header("Authorization", "Bearer %s" % token)
@@ -283,7 +285,8 @@ def events_with(token, cal_id, summary, time_min, time_max):
     except (ValueError, AttributeError):
         return None, "list response was not json"
     return [ev["id"] for ev in (items or []) if isinstance(ev, dict)
-            and ev.get("summary") == summary and isinstance(ev.get("id"), str)], ""
+            and ev.get("summary") == summary and isinstance(ev.get("id"), str)
+            and where in (ev.get("location"), ev.get("description"))], ""
 
 
 def delete_events(token, cal_id, ids):
@@ -379,7 +382,7 @@ def run(argv):
     if err:
         return fail(err)
     if delete:
-        ids, err = events_with(token, cal_id, summary, time_min, time_max)
+        ids, err = events_with(token, cal_id, summary, time_min, time_max, where)
         if not err:
             err = delete_events(token, cal_id, ids)
         if err:

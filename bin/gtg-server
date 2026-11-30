@@ -1867,11 +1867,24 @@ def oura_kind(activity):
     return OURA_WORKOUT_NAMES.get(act) or act
 
 
+def _retired_rows():
+    try:
+        fh = open(_state(LOG_RETIRED_FILE), "r", encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    with fh:
+        for line in fh:
+            yield line.rstrip("\n").split("\t")
+
+
 def oura_log_rows():
-    """Non-skip log rows as (stamp, secs, movement), stamps aware local."""
+    """Non-skip log rows as (stamp, secs, movement), stamps aware local.
+    Rows an edit or delete retired count too: a Peloton walk Ben deleted must
+    not come back as the Oura copy of the same walk."""
     from datetime import datetime
+    import itertools
     out = []
-    for cols in _each_log_row():
+    for cols in itertools.chain(_each_log_row(), _retired_rows()):
         if not _is_set_row(cols):
             continue
         try:
@@ -2061,7 +2074,7 @@ def _state(name):
 
 def row_id(line, nth=0):
     raw = line if nth == 0 else "%s\n%d" % (line, nth)
-    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha1(raw.encode("utf-8", "surrogateescape")).hexdigest()[:12]
 
 
 def _ids(lines):
@@ -2192,71 +2205,109 @@ def _summary_of(line):
     return out
 
 
+_CAL_QUEUE = []
+_CAL_COND = threading.Condition()
+
+
+def _calendar_worker():
+    while True:
+        with _CAL_COND:
+            while not _CAL_QUEUE:
+                _CAL_COND.wait()
+            old, new = _CAL_QUEUE.pop(0)
+        try:
+            _calendar_catch_up(old, new)
+        except Exception as err:  # never let one bad call stop the queue
+            sys.stderr.write("gtg-server: calendar catch-up failed: %s\n" % err)
+
+
+def _calendar_catch_up(old, new):
+    if not os.environ.get("GTG_NO_CALENDAR"):
+        cal = _gcal_id()
+        env = dict(os.environ, GTG_GCAL_ID=cal, GTG_CONF_DIR=CONF_DIR, GTG_STATE_DIR=STATE_DIR)
+        for line, args in ((old, ["--delete"]), (new, [])):
+            if not cal or not line:
+                continue
+            cols = (line.split("\t") + [""] * 6)[:6]
+            if cols[2] == "skip":
+                continue
+            proc = subprocess.run([os.path.join(HERE, "gtg-gcal")] + args +
+                                  [_summary_of(line), cols[0], cols[3]],
+                                  env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                  timeout=60, check=False)
+            if proc.returncode != 0:
+                sys.stderr.write("gtg-server: calendar %s failed for %s: %s\n" % (
+                    "delete" if args else "write", cols[0],
+                    (proc.stderr or b"").decode("utf-8", "replace").strip()[:200]))
+    if not os.environ.get("GTG_NO_PAGE"):
+        subprocess.run([PAGE, "--no-open"], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=60, check=False)
+
+
 def _after_change(old, new):
-    """Calendar and history page catch up in the background."""
-    def run():
-        if not os.environ.get("GTG_NO_CALENDAR"):
-            cal = _gcal_id()
-            env = dict(os.environ, GTG_GCAL_ID=cal, GTG_CONF_DIR=CONF_DIR, GTG_STATE_DIR=STATE_DIR)
-            for line, args in ((old, ["--delete"]), (new, [])):
-                if not cal or not line:
-                    continue
-                cols = (line.split("\t") + [""] * 6)[:6]
-                if cols[2] == "skip":
-                    continue
-                subprocess.run([os.path.join(HERE, "gtg-gcal")] + args +
-                               [_summary_of(line), cols[0], cols[3]],
-                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               timeout=60, check=False)
-        if not os.environ.get("GTG_NO_PAGE"):
-            subprocess.run([PAGE, "--no-open"], stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=60, check=False)
-    threading.Thread(target=run, daemon=True).start()
+    """Calendar and history page catch up in the background, one change at a
+    time and in order, so an edit then a delete cannot land reversed."""
+    with _CAL_COND:
+        if not getattr(_after_change, "started", False):
+            threading.Thread(target=_calendar_worker, daemon=True).start()
+            _after_change.started = True
+        _CAL_QUEUE.append((old, new))
+        _CAL_COND.notify()
 
 
-def _apply(action, old, new, undoes=None):
-    """Swap one line under both locks. old None appends, new None removes."""
-    with WRITE_LOCK, _LogLock():
-        lines = _read_lines()
-        if old is not None:
-            if old not in lines:
-                return None, "row changed since; nothing done"
-            i = lines.index(old)
-            if new is None:
-                del lines[i]
-            else:
-                lines[i] = new
-        elif new is not None:
-            lines.append(new)
-        rec = {
-            "change": secrets.token_hex(6),
-            "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            "action": action,
-            "old": old,
-            "new": new,
-        }
-        if undoes:
-            rec["undoes"] = undoes
-        # Audit first: a crash between the two leaves a record of a change
-        # that did not happen, never a change with no record.
-        _append(LOG_EDITS_FILE, json.dumps(rec, sort_keys=True) + "\n")
-        if old is not None:
-            _append(LOG_RETIRED_FILE, old + "\n")
-        _write_lines(lines)
-        new_id = None
-        if new is not None:
-            idx = len(lines) - 1 - lines[::-1].index(new)
-            new_id = _ids(lines)[idx]
-    _after_change(old, new)
-    return dict(rec, id=new_id), ""
-
-
-def _find(rid):
-    lines = _read_lines()
-    for line, i in zip(lines, _ids(lines)):
-        if i == rid:
-            return line
+def _nth_index(lines, line, nth):
+    k = -1
+    for i, l in enumerate(lines):
+        if l == line:
+            k += 1
+            if k == nth:
+                return i
     return None
+
+
+def _apply_locked(lines, action, old, new, old_nth=0, undoes=None):
+    """Swap one line; caller holds WRITE_LOCK and the log lock. old None
+    appends, new None removes. The log is rewritten first and the audit
+    appended after, so a failed write leaves no record of a change that did
+    not happen; the same-day backup still holds the prior line either way."""
+    if old is not None:
+        i = _nth_index(lines, old, old_nth)
+        if i is None:
+            return None, "row changed since; nothing done"
+        if new is None:
+            del lines[i]
+        else:
+            lines[i] = new
+    else:
+        lines.append(new)
+        i = len(lines) - 1
+    rec = {
+        "change": secrets.token_hex(6),
+        "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "action": action,
+        "old": old,
+        "new": new,
+    }
+    if undoes:
+        rec["undoes"] = undoes
+    _write_lines(lines)
+    if old is not None:
+        _append(LOG_RETIRED_FILE, old + "\n")
+    _append(LOG_EDITS_FILE, json.dumps(rec, sort_keys=True) + "\n")
+    rec = dict(rec, id=_ids(lines)[i] if new is not None else None)
+    _after_change(old, new)
+    return rec, ""
+
+
+def _locate(lines, rid):
+    """(line, nth) for an id, or (None, 0)."""
+    counts = {}
+    for line in lines:
+        n = counts.get(line, 0)
+        counts[line] = n + 1
+        if row_id(line, n) == rid:
+            return line, n
+    return None, 0
 
 
 def _norm_weight(raw):
@@ -2290,6 +2341,11 @@ def _edited(line, body):
     for k, v in body.items():
         if isinstance(v, str) and ("\t" in v or "\n" in v or "\r" in v):
             return None, "%s must not contain tabs or newlines" % k
+        if isinstance(v, str):
+            try:
+                v.encode("utf-8")
+            except UnicodeEncodeError:
+                return None, "%s is not valid text" % k
     if "at" in body:
         from datetime import datetime
         at = body["at"]
@@ -2356,16 +2412,18 @@ def api_log_rows(query, body):
 def api_log_edit(rid, body):
     if not isinstance(body, dict):
         return 400, {"ok": False, "error": "body must be a JSON object"}
-    line = _find(rid)
-    if line is None:
-        return 404, {"ok": False, "error": "no row with that id"}
-    new, err = _edited(line, body)
-    if err:
-        return 400, {"ok": False, "error": err}
-    if new == line:
-        return 200, {"ok": True, "id": rid, "change": None, "unchanged": True,
-                     "row": row_dict(line, rid)}
-    rec, err = _apply("edit", line, new)
+    with WRITE_LOCK, _LogLock():
+        lines = _read_lines()
+        line, nth = _locate(lines, rid)
+        if line is None:
+            return 404, {"ok": False, "error": "no row with that id"}
+        new, err = _edited(line, body)
+        if err:
+            return 400, {"ok": False, "error": err}
+        if new == line:
+            return 200, {"ok": True, "id": rid, "change": None, "unchanged": True,
+                         "row": row_dict(line, rid)}
+        rec, err = _apply_locked(lines, "edit", line, new, old_nth=nth)
     if err:
         return 409, {"ok": False, "error": err}
     return 200, {"ok": True, "id": rec["id"], "change": rec["change"],
@@ -2373,10 +2431,12 @@ def api_log_edit(rid, body):
 
 
 def api_log_delete(rid):
-    line = _find(rid)
-    if line is None:
-        return 404, {"ok": False, "error": "no row with that id"}
-    rec, err = _apply("delete", line, None)
+    with WRITE_LOCK, _LogLock():
+        lines = _read_lines()
+        line, nth = _locate(lines, rid)
+        if line is None:
+            return 404, {"ok": False, "error": "no row with that id"}
+        rec, err = _apply_locked(lines, "delete", line, None, old_nth=nth)
     if err:
         return 409, {"ok": False, "error": err}
     return 200, {"ok": True, "change": rec["change"], "deleted": row_dict(line, rid)}
@@ -2386,13 +2446,15 @@ def api_log_undo(query, body):
     cid = as_dict(body).get("change")
     if not isinstance(cid, str) or not cid:
         return 400, {"ok": False, "error": "change is required"}
-    changes = _changes()
-    target = next((c for c in changes if c["change"] == cid), None)
-    if target is None:
-        return 404, {"ok": False, "error": "no change with that id"}
-    if any(c.get("undoes") == cid for c in changes):
-        return 409, {"ok": False, "error": "that change was already undone"}
-    rec, err = _apply("undo", target.get("new"), target.get("old"), undoes=cid)
+    with WRITE_LOCK, _LogLock():
+        changes = _changes()
+        target = next((c for c in changes if c["change"] == cid), None)
+        if target is None:
+            return 404, {"ok": False, "error": "no change with that id"}
+        if any(c.get("undoes") == cid for c in changes):
+            return 409, {"ok": False, "error": "that change was already undone"}
+        rec, err = _apply_locked(_read_lines(), "undo", target.get("new"), target.get("old"),
+                                 undoes=cid)
     if err:
         return 409, {"ok": False, "error": err}
     restored = target.get("old")

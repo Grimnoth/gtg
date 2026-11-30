@@ -812,6 +812,21 @@ json_ok "  newest first, undone flagged" "$TMP/body" \
 is "  audit file has every change" "$(wc -l <"$GTG_STATE_DIR/log-edits.jsonl" | tr -d ' ')" "7"
 is "  a same-day backup exists" "$(ls "$GTG_STATE_DIR"/log.tsv.bak-edit-* 2>/dev/null | wc -l | tr -d ' ')" "1"
 
+# Two identical rows: each id names its own row.
+TWIN=$(printf '%sT06:00:00\tplank\t\thome\t\t30' "$TODAY")
+printf '%s\n%s\n' "$TWIN" "$TWIN" >>"$GTG_STATE_DIR/log.tsv"
+before_rows=$((before_rows + 2))
+req GET "/api/log/rows?date=$TODAY" >/dev/null
+T1=$(jq_ '[r["id"] for r in d["rows"] if r["movement"]=="plank"][0]')
+T2=$(jq_ '[r["id"] for r in d["rows"] if r["movement"]=="plank"][1]')
+is "twins get different ids" "$([ "$T1" != "$T2" ] && echo yes)" "yes"
+is "edit the second twin" "$(req PATCH "/api/log/$T2" '{"secs": 45}')" "200"
+is "  the first is untouched under its id" "$(req PATCH "/api/log/$T1" '{"secs": 30}')" "200"
+json_ok "  (a no-op)" "$TMP/body" 'd["unchanged"] is True'
+is "  and the log has one 30s and one 45s plank" \
+  "$(awk -F'\t' '$2=="plank"{print $6}' "$GTG_STATE_DIR/log.tsv" | sort | paste -sd, -)" "30,45"
+is "surrogate text is 400" "$(req PATCH "/api/log/$T1" '{"movement": "\ud800"}')" "400"
+
 is "unknown field is 400" "$(req PATCH "/api/log/$DIPS" '{"colour": "red"}')" "400"
 is "bad weight is 400" "$(req PATCH "/api/log/$DIPS" '{"weight": "heavy"}')" "400"
 is "bad time is 400" "$(req PATCH "/api/log/$DIPS" '{"at": "2026-02-31T10:00:00"}')" "400"
