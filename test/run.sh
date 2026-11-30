@@ -135,6 +135,15 @@ record_batch 'kettlebell swings x10 @ 70 lb' home >/dev/null
 is "override sticks" "$(record_batch 'kettlebell swings x10' home)" "kettlebell swings x10 @ 70 lb"
 is "no cross-movement leak" "$(record_batch 'pull-ups x5' home)" "pull-ups x5"
 
+echo "== ingest refuses a row an edit or delete retired =="
+reset_plan
+old_row=$(printf '2026-09-03T11:52:00\tpull-ups\t5\thome\t\t')
+printf '%s\n' "$old_row" >"$GTG_STATE_DIR/log-retired.tsv"
+printf '%s\n%s\n' "$old_row" "$(printf '2026-09-03T11:53:00\tpull-ups\t6\thome\t\t')" \
+  | GTG_NO_CALENDAR=1 ingest_rows >/dev/null 2>&1
+is "  only the live row lands" "$(cut -f3 "$GTG_STATE_DIR/log.tsv" | paste -sd, -)" "6"
+rm -f "$GTG_STATE_DIR/log-retired.tsv"
+
 echo "== NO_WEIGHT_MEMORY: weight only when the text names one =="
 reset_plan
 printf 'NO_WEIGHT_MEMORY=dead hang | Bulgarian Split Squats | 45 degree back extensions\n' >>"$GTG_CONF_DIR/plan.txt"
@@ -1423,6 +1432,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self.route("POST")
 
+    def do_DELETE(self):
+        self.route("DELETE")
+
+    def do_PATCH(self):
+        self.route("PATCH")
+
     def body_bytes(self):
         n = int(self.headers.get("Content-Length") or "0")
         if n <= 0:
@@ -1453,6 +1468,24 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_json(405, {"error": {"message": "method"}})
             return
+        if path.startswith(prefix) and "/events/" in path:
+            eid = path.rsplit("/", 1)[1]
+            ev = STORED.get(eid)
+            if ev is None:
+                self.send_json(404, {"error": {"message": "not found"}})
+                return
+            if method == "DELETE":
+                ev["status"] = "cancelled"
+                log({"op": "delete", "id": eid, "summary": ev.get("summary")})
+                self.send_response(204)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if method == "PATCH":
+                ev.update(json.loads(raw.decode("utf-8") or "{}"))
+                log({"op": "patch", "id": eid, "status": ev.get("status")})
+                self.send_json(200, ev)
+                return
         log({"op": "unknown", "method": method, "path": path})
         self.send_json(404, {"error": {"message": "not found"}})
 
@@ -1485,7 +1518,7 @@ class Handler(BaseHTTPRequestHandler):
         log({"op": "list", "query": flat})
         cfg = control()
         items = list(cfg.get("events") or [])
-        items.extend(STORED.values())
+        items.extend(ev for ev in STORED.values() if ev.get("status") != "cancelled")
         # Google's timeMin is exclusive on the event end, timeMax exclusive
         # on the event start. A zero-minute event is invisible if timeMin
         # sits on its start.
@@ -1674,6 +1707,15 @@ json.dump({
   is "  and still counts the set" \
     "$(printf '%s\n' "$out" | grep -c '1 set(s) on calendar "gtg-test"')" "1"
   is "  without inserting it again" "$(gcal_n insert "ring dips x5")" "1"
+
+  # An edited or deleted row takes its event with it; an undo brings it back.
+  ./bin/gtg-gcal --delete "ring dips x5" "$day" home >"$TMP/gcal.out" 2>"$TMP/gcal.err"
+  is "gcal --delete removes the set's event" "$?:$(cat "$TMP/gcal.out")" "0:deleted 1"
+  ./bin/gtg-gcal --delete "ring dips x5" "$day" home >"$TMP/gcal.out" 2>"$TMP/gcal.err"
+  is "  and a second delete finds nothing" "$?:$(cat "$TMP/gcal.out")" "0:deleted 0"
+  gcal_call "ring dips x5" "$day" home
+  is "re-adding a deleted event un-cancels it" "$gcal_rc:$gcal_out" "0:exists"
+  is "  so it is listed again" "$(./bin/gtg-gcal --delete "ring dips x5" "$day" home)" "deleted 1"
 fi
 
 if [ -n "${stub_pid:-}" ]; then

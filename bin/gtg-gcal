@@ -2,6 +2,7 @@
 """Write one set straight to Google Calendar.
 
 Usage: gtg-gcal SUMMARY ISO WHERE
+       gtg-gcal --delete SUMMARY ISO WHERE   (a log row was edited or deleted)
 
 Calendar.app on the hub needs a signed-in desktop, lags behind Google, and
 answers "already there?" from a stale local cache. This talks to the
@@ -270,6 +271,43 @@ def events_url(cal_id):
     return "%s/calendars/%s/events" % (api_base(), quote(cal_id, safe=""))
 
 
+def events_with(token, cal_id, summary, time_min, time_max):
+    qs = urlencode({"timeMin": time_min, "timeMax": time_max, "singleEvents": "true"})
+    req = urllib.request.Request("%s?%s" % (events_url(cal_id), qs), method="GET")
+    req.add_header("Authorization", "Bearer %s" % token)
+    code, raw = perform(req)
+    if code != 200:
+        return None, error_line(code, raw)
+    try:
+        items = json.loads(raw.decode("utf-8")).get("items")
+    except (ValueError, AttributeError):
+        return None, "list response was not json"
+    return [ev["id"] for ev in (items or []) if isinstance(ev, dict)
+            and ev.get("summary") == summary and isinstance(ev.get("id"), str)], ""
+
+
+def delete_events(token, cal_id, ids):
+    for eid in ids:
+        req = urllib.request.Request("%s/%s" % (events_url(cal_id), quote(eid, safe="")), method="DELETE")
+        req.add_header("Authorization", "Bearer %s" % token)
+        code, raw = perform(req)
+        if code not in (200, 204, 404, 410):
+            return error_line(code, raw)
+    return ""
+
+
+def uncancel(token, cal_id, eid):
+    # A deleted event keeps its id, so re-adding an undone row gets 409 until
+    # the old event is marked confirmed again.
+    body = json.dumps({"status": "confirmed"}).encode("utf-8")
+    req = urllib.request.Request("%s/%s" % (events_url(cal_id), quote(eid, safe="")),
+                                 data=body, method="PATCH")
+    req.add_header("Authorization", "Bearer %s" % token)
+    req.add_header("Content-Type", "application/json")
+    code, raw = perform(req)
+    return "" if code == 200 else error_line(code, raw)
+
+
 def already_there(token, cal_id, summary, time_min, time_max):
     # AppleScript events have random ids, so the deterministic id below
     # cannot see them. Same summary inside this minute is the same set.
@@ -302,8 +340,12 @@ def insert_event(token, cal_id, body):
     req.add_header("Authorization", "Bearer %s" % token)
     req.add_header("Content-Type", "application/json")
     code, raw = perform(req)
-    # 409 is the id already existing: a repeat of this same set.
+    # 409 is the id already existing: a repeat of this same set, or the
+    # event of a row that was deleted and then restored.
     if code == 409:
+        # Best effort: the event is there either way; only a cancelled one
+        # needs the nudge, and a failure here is no worse than before.
+        uncancel(token, cal_id, body["id"])
         return "exists", ""
     if code != 200:
         return "", error_line(code, raw)
@@ -311,8 +353,11 @@ def insert_event(token, cal_id, body):
 
 
 def run(argv):
+    delete = len(argv) > 1 and argv[1] == "--delete"
+    if delete:
+        argv = argv[:1] + argv[2:]
     if len(argv) != 4:
-        return fail("usage: gtg-gcal SUMMARY ISO WHERE")
+        return fail("usage: gtg-gcal [--delete] SUMMARY ISO WHERE")
     summary, iso, where = argv[1], argv[2], argv[3]
     cal_id = os.environ.get("GTG_GCAL_ID") or ""
     if not cal_id:
@@ -333,6 +378,14 @@ def run(argv):
     token, err = access_token(key)
     if err:
         return fail(err)
+    if delete:
+        ids, err = events_with(token, cal_id, summary, time_min, time_max)
+        if not err:
+            err = delete_events(token, cal_id, ids)
+        if err:
+            return fail(err)
+        print("deleted %d" % len(ids))
+        return 0
     there, err = already_there(token, cal_id, summary, time_min, time_max)
     if err:
         return fail(err)

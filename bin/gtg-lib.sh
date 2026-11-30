@@ -19,6 +19,12 @@ OUTBOX="$STATE_DIR/outbox.tsv"
 # never rewritten while record() appends to it.
 SPOOL="$STATE_DIR/outbox.sending"
 QUEUE_LOCK="$STATE_DIR/outbox.lock"
+# Held around every append to the log, and by the hub server while it rewrites
+# the log for an edit or delete, so an append cannot land in the old copy.
+LOG_LOCK="$STATE_DIR/log.lock"
+# Lines an edit or delete took out of the log (gtg-server). ingest refuses them
+# so a laptop resending an old row cannot undo the change behind its back.
+RETIRED="$STATE_DIR/log-retired.tsv"
 # `off` / `on` the hub has not confirmed. hub_pull retries it before it
 # mirrors the hub's pause, or a failed forward would be wiped on the next pull.
 PAUSE_PENDING="$STATE_DIR/pause.pending"
@@ -564,13 +570,17 @@ fmt_piece() {
 #
 # GTG_NO_PAGE suppresses the page rebuild so a batch renders once at the end
 # rather than once per movement.
+log_append() {
+  /usr/bin/lockf -k "$LOG_LOCK" sh -c 'printf "%s\n" "$1" >>"$2"' _ "$1" "$LOG"
+}
+
 record() {
   local ts row hub
   ts="${GTG_AT:-$(date '+%Y-%m-%dT%H:%M:%S')}"
   # One string, appended twice. Rebuilding the outbox row later is how an
   # empty field would get lost, and the hub's idempotency key is these bytes.
   row=$(printf '%s\t%s\t%s\t%s\t%s\t%s' "$ts" "$1" "$2" "$3" "${4:-}" "${5:-}")
-  printf '%s\n' "$row" >>"$LOG"
+  log_append "$row"
   hub=$(cfg HUB)
   if [ -n "$hub" ]; then
     /usr/bin/lockf -k "$QUEUE_LOCK" sh -c 'printf "%s\n" "$1" >>"$2"' _ "$row" "$OUTBOX"
@@ -964,11 +974,12 @@ ingest_rows() {
       bad=$((bad + 1))
       continue
     fi
-    if [ -s "$LOG" ] && grep -Fxq -e "$line" "$LOG"; then
+    if { [ -s "$LOG" ] && grep -Fxq -e "$line" "$LOG"; } \
+       || { [ -s "$RETIRED" ] && grep -Fxq -e "$line" "$RETIRED"; }; then
       m=$((m + 1))
       continue
     fi
-    printf '%s\n' "$line" >>"$LOG"
+    log_append "$line"
     n=$((n + 1))
     reps=$(printf '%s' "$line" | awk -F'\t' '{print $3}')
     if [ "$reps" != skip ] && [ -z "${GTG_NO_CALENDAR:-}" ]; then
