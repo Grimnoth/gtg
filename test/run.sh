@@ -135,6 +135,22 @@ record_batch 'kettlebell swings x10 @ 70 lb' home >/dev/null
 is "override sticks" "$(record_batch 'kettlebell swings x10' home)" "kettlebell swings x10 @ 70 lb"
 is "no cross-movement leak" "$(record_batch 'pull-ups x5' home)" "pull-ups x5"
 
+echo "== NO_WEIGHT_MEMORY: weight only when the text names one =="
+reset_plan
+printf 'NO_WEIGHT_MEMORY=Bulgarian Split Squats | dead hang\n' >>"$GTG_CONF_DIR/plan.txt"
+plan_add 'bulgarian split squats' every >/dev/null
+record_batch 'kettlebell swings x10 @ 50 lb' home >/dev/null
+record_batch 'bulgarian split squats x10 @ 5 lb' home >/dev/null
+is "a named weight is kept" "$(tail -1 "$GTG_STATE_DIR/log.tsv" | cut -f2,3,5)" "$(printf 'bulgarian split squats\t10\t5lb')"
+is "10 Bulgarian split squats: no weight" "$(record_batch '10 Bulgarian split squats' home)" "bulgarian split squats x10"
+is "  and the row has none" "$(tail -1 "$GTG_STATE_DIR/log.tsv" | cut -f5)" ""
+is "@ 25 lb: 25 lb" "$(record_batch '10 bulgarian split squats @ 25 lb' home)" "bulgarian split squats x10 @ 25 lb"
+is "  and the row says 25lb" "$(tail -1 "$GTG_STATE_DIR/log.tsv" | cut -f5)" "25lb"
+is "  and the next bare set is still bodyweight" "$(record_batch 'bulgarian split squats x10' home)" "bulgarian split squats x10"
+is "picker offers it without a weight" "$(today_options home | grep -c '^bulgarian split squats x10$')" "1"
+is "profile shows no weight" "$(movement_profiles | grep '^bulgarian split squats' | grep -c ', at ')" "0"
+is "other movements still remember" "$(record_batch 'kettlebell swings x10' home)" "kettlebell swings x10 @ 50 lb"
+
 echo "== the count is remembered, like the weight =="
 reset_plan
 plan_add 'bulgarian split squats' every >/dev/null

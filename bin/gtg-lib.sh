@@ -470,8 +470,23 @@ read_piece() {
 # The tie-break is not a detail: whole rounds land inside one second, so
 # comparing timestamps alone made the FIRST set of a round outrank a heavier
 # one logged moments later. The test suite caught exactly that.
+# NO_WEIGHT_MEMORY in the plan lists movements, "|" separated, that never
+# assume a weight: a bodyweight movement done once with a light dumbbell must
+# not turn every later set into a weighted one. Such a movement carries a
+# weight only when the text names it ("@ 25 lb").
+no_weight_memory() {
+  local off
+  off=$(cfg NO_WEIGHT_MEMORY)
+  [ -n "$off" ] || return 1
+  { printf '%s\n' "$1"; printf '%s\n' "$off" | tr '|' '\n'; } | awk "$AWK_KEY"'
+    NR == 1 { want = key($0); next }
+    key($0) != "" && key($0) == want { found = 1 }
+    END { exit !found }'
+}
+
 last_weight_for() {
   local w=""
+  no_weight_memory "$1" && return 0
   if [ -s "$LOG" ]; then
     w=$(awk -F'\t' -v target="$1" "$AWK_KEY"'
       BEGIN { want = key(target) }
@@ -1160,12 +1175,14 @@ movement_profiles() {
   {
     printf '%s\n' "$known" | sed 's/^/K\t/'
     [ -n "$plan" ] && printf '%s\n' "$plan" | sed 's/^/P\t/'
+    cfg NO_WEIGHT_MEMORY | tr '|' '\n' | grep -v '^[[:space:]]*$' | sed 's/^/N\t/'
     [ -s "$LOG" ] && sed 's/^/L\t/' "$LOG"
   } | awk -F'\t' "$AWK_KEY"'
       function dur(d) { return (d >= 60 && d % 60 == 0) ? int(d / 60) " min" : d "s" }
       function wgt(w) { sub(/[0-9.]+/, "& ", w); return w }
 
       $1 == "K" { name[$2] = $3; next }
+      $1 == "N" { nomem[key($2)] = 1; next }
       $1 == "P" { if (!($2 in entry)) entry[$2] = $3; next }
       $1 == "L" && $4 != "skip" && $3 != "" {
         k = key($3)
@@ -1194,7 +1211,7 @@ movement_profiles() {
           else if (nrep[k] > 0)  shape = "counted, usually x" rep[k]
           else if (k in entry)   shape = "in the plan as: " entry[k]
           else                   shape = "never logged"
-          if (k in wt) shape = shape ", at " wgt(wt[k])
+          if ((k in wt) && !(k in nomem)) shape = shape ", at " wgt(wt[k])
           # The set count is here so a one-off can be recognised as one. A
           # movement logged once is either brand new or a mistake -- the log
           # holds "7am Ring Dips" and "Ring Dips Weight +", both of them a

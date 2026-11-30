@@ -104,6 +104,12 @@ IGNORE_TITLES=sleep|be in bed|morning duties|dinner|lunch|evening help|time bloc
 #   icalBuddy -nc -nrd -ea -b "" -iep "title,attendees" eventsToday
 ME=you@example.com, Your Name
 
+# Movements that never assume a weight, "|" separated. Normally a set with no
+# weight reuses the last one you logged for that movement ("kettlebell swings
+# x10" means the 50 lb bell). Listed here, a movement is bodyweight unless the
+# text names a weight: "bulgarian split squats x10 @ 25 lb".
+NO_WEIGHT_MEMORY=
+
 # THE CORE POOL. Offered every single day, in this order, first preselected.
 # Separate choices with "|". A trailing "xN" is read as the rep count, a
 # duration ("1 min", "30s") and a weight ("@ 50 lb", "24kg") are read as their
