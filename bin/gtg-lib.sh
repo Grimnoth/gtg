@@ -1467,7 +1467,7 @@ EOF
     fi
     read_piece "$piece"
     wt="$P_WT"; [ -n "$wt" ] || wt=$(last_weight_for "$name")
-    record "$name" "$P_REPS" "$where" "$wt" "$P_DUR"
+    record "$name" "$P_REPS" "$where" "$wt" "$P_DUR" || return 1
     fmt_piece "$name" "$P_REPS" "$wt" "$P_DUR"; printf '\n'
     i=$((i + 1))
   done <<EOF

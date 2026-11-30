@@ -2171,7 +2171,8 @@ def _changes():
                 continue
             if isinstance(rec, dict) and isinstance(rec.get("change"), str):
                 out.append(rec)
-    return out
+    void = {r["change"] for r in out if r.get("void")}
+    return [r for r in out if r["change"] not in void]
 
 
 def _gcal_id():
@@ -2225,7 +2226,16 @@ def _calendar_catch_up(old, new):
     if not os.environ.get("GTG_NO_CALENDAR"):
         cal = _gcal_id()
         env = dict(os.environ, GTG_GCAL_ID=cal, GTG_CONF_DIR=CONF_DIR, GTG_STATE_DIR=STATE_DIR)
-        for line, args in ((old, ["--delete"]), (new, [])):
+        steps = [(old, ["--delete"]), (new, [])]
+        if old:
+            # Same title in the same minute is one event; if a live row still
+            # shares it, put it back after the delete.
+            key = (_summary_of(old), old[:16])
+            twin = next((l for l in _read_lines() if l != new
+                         and (_summary_of(l), l[:16]) == key), None)
+            if twin:
+                steps.append((twin, []))
+        for line, args in steps:
             if not cal or not line:
                 continue
             cols = (line.split("\t") + [""] * 6)[:6]
@@ -2265,11 +2275,9 @@ def _nth_index(lines, line, nth):
     return None
 
 
-def _apply_locked(lines, action, old, new, old_nth=0, undoes=None):
+def _apply_locked(lines, action, old, new, old_nth=0, undoes=None, at_index=None):
     """Swap one line; caller holds WRITE_LOCK and the log lock. old None
-    appends, new None removes. The log is rewritten first and the audit
-    appended after, so a failed write leaves no record of a change that did
-    not happen; the same-day backup still holds the prior line either way."""
+    inserts (at at_index, else the end), new None removes."""
     if old is not None:
         i = _nth_index(lines, old, old_nth)
         if i is None:
@@ -2279,21 +2287,33 @@ def _apply_locked(lines, action, old, new, old_nth=0, undoes=None):
         else:
             lines[i] = new
     else:
-        lines.append(new)
-        i = len(lines) - 1
+        # A restored row goes back where it was, so ties on the same second
+        # (last weight, last reps) read as they did before the delete.
+        i = min(at_index if isinstance(at_index, int) and at_index >= 0 else len(lines), len(lines))
+        lines.insert(i, new)
     rec = {
         "change": secrets.token_hex(6),
         "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "action": action,
         "old": old,
         "new": new,
+        "index": i,
     }
     if undoes:
         rec["undoes"] = undoes
-    _write_lines(lines)
+    # Record first, then rewrite. A rewrite that fails voids its record, so
+    # an undo never acts on a change that did not happen.
     if old is not None:
         _append(LOG_RETIRED_FILE, old + "\n")
     _append(LOG_EDITS_FILE, json.dumps(rec, sort_keys=True) + "\n")
+    try:
+        _write_lines(lines)
+    except BaseException:
+        try:
+            _append(LOG_EDITS_FILE, json.dumps({"change": rec["change"], "void": True}) + "\n")
+        except OSError:
+            pass
+        raise
     rec = dict(rec, id=_ids(lines)[i] if new is not None else None)
     _after_change(old, new)
     return rec, ""
@@ -2454,7 +2474,7 @@ def api_log_undo(query, body):
         if any(c.get("undoes") == cid for c in changes):
             return 409, {"ok": False, "error": "that change was already undone"}
         rec, err = _apply_locked(_read_lines(), "undo", target.get("new"), target.get("old"),
-                                 undoes=cid)
+                                 undoes=cid, at_index=target.get("index"))
     if err:
         return 409, {"ok": False, "error": err}
     restored = target.get("old")

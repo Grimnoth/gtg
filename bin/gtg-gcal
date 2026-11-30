@@ -284,9 +284,22 @@ def events_with(token, cal_id, summary, time_min, time_max, where):
         items = json.loads(raw.decode("utf-8")).get("items")
     except (ValueError, AttributeError):
         return None, "list response was not json"
+    def starts_on(ev):
+        start = ev.get("start") or {}
+        try:
+            got = datetime.fromisoformat((start.get("dateTime") or "").replace("Z", "+00:00"))
+            if got.tzinfo is None:
+                got = got.replace(tzinfo=ZoneInfo(start.get("timeZone") or ""))
+            want = datetime.fromisoformat(time_min) + timedelta(seconds=1)
+        except (ValueError, ZoneInfoNotFoundError):
+            return False
+        # GTG writes the set's own second; the row only knows its minute.
+        return got.replace(second=0, microsecond=0) == want
+
     return [ev["id"] for ev in (items or []) if isinstance(ev, dict)
             and ev.get("summary") == summary and isinstance(ev.get("id"), str)
-            and where in (ev.get("location"), ev.get("description"))], ""
+            and starts_on(ev)
+            and (ev["id"].startswith("gtg") or ev.get("description") == where)], ""
 
 
 def delete_events(token, cal_id, ids):
@@ -346,9 +359,10 @@ def insert_event(token, cal_id, body):
     # 409 is the id already existing: a repeat of this same set, or the
     # event of a row that was deleted and then restored.
     if code == 409:
-        # Best effort: the event is there either way; only a cancelled one
-        # needs the nudge, and a failure here is no worse than before.
-        uncancel(token, cal_id, body["id"])
+        err = uncancel(token, cal_id, body["id"])
+        # 404: the id is taken by an event this calendar cannot show us.
+        if err and not err.startswith("404"):
+            return "", err
         return "exists", ""
     if code != 200:
         return "", error_line(code, raw)
