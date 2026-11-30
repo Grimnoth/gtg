@@ -299,6 +299,8 @@ def events_with(token, cal_id, summary, time_min, time_max, where):
     return [ev["id"] for ev in (items or []) if isinstance(ev, dict)
             and ev.get("summary") == summary and isinstance(ev.get("id"), str)
             and starts_on(ev)
+            # GTG's events are zero-length; an hour-long event is someone's.
+            and (ev.get("end") or {}).get("dateTime") == (ev.get("start") or {}).get("dateTime")
             and (ev["id"].startswith("gtg") or ev.get("description") == where)], ""
 
 

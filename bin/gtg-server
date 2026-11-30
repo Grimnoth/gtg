@@ -2305,8 +2305,8 @@ def _apply_locked(lines, action, old, new, old_nth=0, undoes=None, at_index=None
     # an undo never acts on a change that did not happen.
     if old is not None:
         _append(LOG_RETIRED_FILE, old + "\n")
-    _append(LOG_EDITS_FILE, json.dumps(rec, sort_keys=True) + "\n")
     try:
+        _append(LOG_EDITS_FILE, json.dumps(rec, sort_keys=True) + "\n")
         _write_lines(lines)
     except BaseException:
         try:
