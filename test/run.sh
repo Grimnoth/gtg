@@ -137,7 +137,7 @@ is "no cross-movement leak" "$(record_batch 'pull-ups x5' home)" "pull-ups x5"
 
 echo "== NO_WEIGHT_MEMORY: weight only when the text names one =="
 reset_plan
-printf 'NO_WEIGHT_MEMORY=Bulgarian Split Squats | dead hang\n' >>"$GTG_CONF_DIR/plan.txt"
+printf 'NO_WEIGHT_MEMORY=dead hang | Bulgarian Split Squats | 45 degree back extensions\n' >>"$GTG_CONF_DIR/plan.txt"
 plan_add 'bulgarian split squats' every >/dev/null
 record_batch 'kettlebell swings x10 @ 50 lb' home >/dev/null
 record_batch 'bulgarian split squats x10 @ 5 lb' home >/dev/null
@@ -149,6 +149,9 @@ is "  and the row says 25lb" "$(tail -1 "$GTG_STATE_DIR/log.tsv" | cut -f5)" "25
 is "  and the next bare set is still bodyweight" "$(record_batch 'bulgarian split squats x10' home)" "bulgarian split squats x10"
 is "picker offers it without a weight" "$(today_options home | grep -c '^bulgarian split squats x10$')" "1"
 is "profile shows no weight" "$(movement_profiles | grep '^bulgarian split squats' | grep -c ', at ')" "0"
+# "45" in the name: key() strips counts only from a trimmed name.
+is "a name after a spaced | still matches" "$(no_weight_memory 'bulgarian split squats' && echo off)" "off"
+is "  even one key() would read differently untrimmed" "$(no_weight_memory '45 degree back extensions' && echo off)" "off"
 is "other movements still remember" "$(record_batch 'kettlebell swings x10' home)" "kettlebell swings x10 @ 50 lb"
 
 echo "== the count is remembered, like the weight =="

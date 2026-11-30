@@ -478,7 +478,8 @@ no_weight_memory() {
   local off
   off=$(cfg NO_WEIGHT_MEMORY)
   [ -n "$off" ] || return 1
-  { printf '%s\n' "$1"; printf '%s\n' "$off" | tr '|' '\n'; } | awk "$AWK_KEY"'
+  { printf '%s\n' "$1"; printf '%s\n' "$off" | tr '|' '\n' \
+      | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; } | awk "$AWK_KEY"'
     NR == 1 { want = key($0); next }
     key($0) != "" && key($0) == want { found = 1 }
     END { exit !found }'
@@ -1175,7 +1176,8 @@ movement_profiles() {
   {
     printf '%s\n' "$known" | sed 's/^/K\t/'
     [ -n "$plan" ] && printf '%s\n' "$plan" | sed 's/^/P\t/'
-    cfg NO_WEIGHT_MEMORY | tr '|' '\n' | grep -v '^[[:space:]]*$' | sed 's/^/N\t/'
+    cfg NO_WEIGHT_MEMORY | tr '|' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' \
+      | grep -v '^$' | sed 's/^/N\t/'
     [ -s "$LOG" ] && sed 's/^/L\t/' "$LOG"
   } | awk -F'\t' "$AWK_KEY"'
       function dur(d) { return (d >= 60 && d % 60 == 0) ? int(d / 60) " min" : d "s" }
