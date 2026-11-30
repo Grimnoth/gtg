@@ -750,6 +750,102 @@ is "  and logged nothing" "$(rows)" "$((before + 2))"
 
 unset GTG_OURA_API GTG_OURA_AUTH GTG_OURA_STUB_PORT GTG_OURA_STUB_DAY
 
+# --- edit / delete / undo one row --------------------------------------------
+TODAY=$(date '+%Y-%m-%d')
+post_log '{"text": "bulgarian split squats x10 @ 5 lb", "new": true}'
+post_log '{"text": "ring dips x7", "new": true}'
+req() { # METHOD PATH [BODY]
+  curl -s -o "$TMP/body" -w '%{http_code}' --max-time 15 -X "$1" "${AUTH[@]}" \
+    -H 'Content-Type: application/json' ${3:+-d "$3"} "$BASE$2"
+}
+jq_() { /usr/bin/python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$TMP/body" "$1"; }
+sets_today() { curl -s --max-time 15 "${AUTH[@]}" "$BASE/api/summary?period=today" \
+  | /usr/bin/python3 -c 'import json,sys,re; m=re.search(r"(\d+) set\(s\)", json.load(sys.stdin)["output"]); print(m.group(1) if m else 0)'; }
+
+is "rows today is 200" "$(req GET "/api/log/rows?date=$TODAY")" "200"
+SQ=$(jq_ '[r["id"] for r in d["rows"] if r["movement"]=="bulgarian split squats"][0]')
+DIPS=$(jq_ '[r["id"] for r in d["rows"] if r["reps"]==7][0]')
+json_ok "  rows carry 12-hex ids and parsed fields" "$TMP/body" \
+  'all(len(r["id"])==12 for r in d["rows"]) and any(r["weight"]=="5lb" and r["reps"]==10 for r in d["rows"])'
+req GET "/api/log/rows?date=$TODAY" >/dev/null
+is "  ids are stable across reads" "$(jq_ '[r["id"] for r in d["rows"] if r["movement"]=="bulgarian split squats"][0]')" "$SQ"
+before_sets=$(sets_today); before_rows=$(rows)
+
+is "edit weight to bodyweight is 200" "$(req PATCH "/api/log/$SQ" '{"weight": null}')" "200"
+EDIT=$(jq_ 'd["change"]'); SQ2=$(jq_ 'd["id"]')
+json_ok "  before 5lb, after none" "$TMP/body" 'd["before"]["weight"]=="5lb" and d["row"]["weight"] is None and d["id"]!=d["before"]["id"]'
+is "  row count unchanged" "$(rows)" "$before_rows"
+is "  log row now has no weight" "$(awk -F'\t' '$2=="bulgarian split squats" && $3=="10" && $5==""' "$GTG_STATE_DIR/log.tsv" | wc -l | tr -d ' ')" "1"
+is "same edit again is a no-op" "$(req PATCH "/api/log/$SQ2" '{"weight": null}')" "200"
+json_ok "  and records nothing" "$TMP/body" 'd["unchanged"] is True and d["change"] is None'
+is "the old id is gone" "$(req PATCH "/api/log/$SQ" '{"weight": "5 lb"}')" "404"
+is "edit weight to 25 lb" "$(req PATCH "/api/log/$SQ2" '{"weight": "25 lb"}')" "200"
+EDIT2=$(jq_ 'd["change"]'); SQ3=$(jq_ 'd["id"]')
+json_ok "  normalized to 25lb" "$TMP/body" 'd["row"]["weight"]=="25lb"'
+
+is "delete is 200" "$(req DELETE "/api/log/$DIPS")" "200"
+DEL=$(jq_ 'd["change"]')
+is "  one row fewer" "$(rows)" "$((before_rows - 1))"
+is "  summary drops the set" "$(sets_today)" "$((before_sets - 1))"
+is "  retired line kept for ingest" "$(grep -c $'\tring dips\t7\t' "$GTG_STATE_DIR/log-retired.tsv")" "1"
+is "deleting it again is 404" "$(req DELETE "/api/log/$DIPS")" "404"
+
+is "undo delete is 200" "$(req POST /api/log/undo "{\"change\": \"$DEL\"}")" "200"
+json_ok "  restores the same row and id" "$TMP/body" 'd["row"]["reps"]==7 and d["id"]=="'"$DIPS"'"'
+is "  row is back" "$(rows)" "$before_rows"
+is "  summary counts it again" "$(sets_today)" "$before_sets"
+is "undo the same change twice is 409" "$(req POST /api/log/undo "{\"change\": \"$DEL\"}")" "409"
+
+is "undo the second edit is 200" "$(req POST /api/log/undo "{\"change\": \"$EDIT2\"}")" "200"
+json_ok "  back to bodyweight" "$TMP/body" 'd["row"]["weight"] is None and d["id"]=="'"$SQ2"'"'
+is "undo the first edit is 200" "$(req POST /api/log/undo "{\"change\": \"$EDIT\"}")" "200"
+json_ok "  back to 5lb under the original id" "$TMP/body" 'd["row"]["weight"]=="5lb" and d["id"]=="'"$SQ"'"'
+UNDO=$(jq_ 'd["change"]')
+is "an undo can itself be undone" "$(req POST /api/log/undo "{\"change\": \"$UNDO\"}")" "200"
+json_ok "  bodyweight again" "$TMP/body" 'd["row"]["weight"] is None'
+is "undo of an edit whose row moved on is 409" "$(req POST /api/log/undo "{\"change\": \"$EDIT2\"}")" "409"
+is "  and the log was not touched" "$(rows)" "$before_rows"
+
+is "changes list is 200" "$(req GET '/api/log/changes?limit=10')" "200"
+json_ok "  newest first, undone flagged" "$TMP/body" \
+  '[c["action"] for c in d["changes"]][:2]==["undo","undo"] and any(c["change"]=="'"$DEL"'" and c["undone"] for c in d["changes"])'
+is "  audit file has every change" "$(wc -l <"$GTG_STATE_DIR/log-edits.jsonl" | tr -d ' ')" "7"
+is "  a same-day backup exists" "$(ls "$GTG_STATE_DIR"/log.tsv.bak-edit-* 2>/dev/null | wc -l | tr -d ' ')" "1"
+
+# Two identical rows: each id names its own row.
+TWIN=$(printf '%sT06:00:00\tplank\t\thome\t\t30' "$TODAY")
+printf '%s\n%s\n' "$TWIN" "$TWIN" >>"$GTG_STATE_DIR/log.tsv"
+before_rows=$((before_rows + 2))
+req GET "/api/log/rows?date=$TODAY" >/dev/null
+T1=$(jq_ '[r["id"] for r in d["rows"] if r["movement"]=="plank"][0]')
+T2=$(jq_ '[r["id"] for r in d["rows"] if r["movement"]=="plank"][1]')
+is "twins get different ids" "$([ "$T1" != "$T2" ] && echo yes)" "yes"
+is "edit the second twin" "$(req PATCH "/api/log/$T2" '{"secs": 45}')" "200"
+is "  the first is untouched under its id" "$(req PATCH "/api/log/$T1" '{"secs": 30}')" "200"
+json_ok "  (a no-op)" "$TMP/body" 'd["unchanged"] is True'
+is "  and the log has one 30s and one 45s plank" \
+  "$(awk -F'\t' '$2=="plank"{print $6}' "$GTG_STATE_DIR/log.tsv" | sort | paste -sd, -)" "30,45"
+is "surrogate text is 400" "$(req PATCH "/api/log/$T1" '{"movement": "\ud800"}')" "400"
+
+is "unknown field is 400" "$(req PATCH "/api/log/$DIPS" '{"colour": "red"}')" "400"
+is "bad weight is 400" "$(req PATCH "/api/log/$DIPS" '{"weight": "heavy"}')" "400"
+is "bad time is 400" "$(req PATCH "/api/log/$DIPS" '{"at": "2026-02-31T10:00:00"}')" "400"
+is "tab in movement is 400" "$(req PATCH "/api/log/$DIPS" '{"movement": "a\tb"}')" "400"
+is "empty edit is 400" "$(req PATCH "/api/log/$DIPS" '{}')" "400"
+is "malformed id is 404" "$(req DELETE '/api/log/nope')" "404"
+is "unknown id is 404" "$(req DELETE '/api/log/0123456789ab')" "404"
+is "undo without change is 400" "$(req POST /api/log/undo '{}')" "400"
+is "undo of unknown change is 404" "$(req POST /api/log/undo '{"change": "ffffffffffff"}')" "404"
+is "rows bad days is 400" "$(req GET '/api/log/rows?days=0')" "400"
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X DELETE "$BASE/api/log/$DIPS")
+is "delete without bearer is 401" "$code" "401"
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X PATCH -H 'Authorization: Bearer wrong' \
+  -H 'Content-Type: application/json' -d '{"reps": 1}' "$BASE/api/log/$DIPS")
+is "edit with a wrong bearer is 401" "$code" "401"
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$BASE/api/log/rows")
+is "rows without bearer is 401" "$code" "401"
+is "  and nothing changed" "$(rows)" "$before_rows"
+
 before=$(rows)
 code=$(curl -s -o "$TMP/body" -w '%{http_code}' --max-time 15 \
   -X POST "$BASE/api/log" "${AUTH[@]}" -H 'Content-Type: application/json' \

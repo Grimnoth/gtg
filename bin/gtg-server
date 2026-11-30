@@ -1867,11 +1867,24 @@ def oura_kind(activity):
     return OURA_WORKOUT_NAMES.get(act) or act
 
 
+def _retired_rows():
+    try:
+        fh = open(_state(LOG_RETIRED_FILE), "r", encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    with fh:
+        for line in fh:
+            yield line.rstrip("\n").split("\t")
+
+
 def oura_log_rows():
-    """Non-skip log rows as (stamp, secs, movement), stamps aware local."""
+    """Non-skip log rows as (stamp, secs, movement), stamps aware local.
+    Rows an edit or delete retired count too: a Peloton walk Ben deleted must
+    not come back as the Oura copy of the same walk."""
     from datetime import datetime
+    import itertools
     out = []
-    for cols in _each_log_row():
+    for cols in itertools.chain(_each_log_row(), _retired_rows()):
         if not _is_set_row(cols):
             continue
         try:
@@ -2035,6 +2048,477 @@ def api_oura_workouts(query, body):
     if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 14:
         return 400, {"ok": False, "error": "days must be 1..14"}
     return oura_import_workouts(days=days, dry_run=dry)
+
+
+# --- edit / delete / undo one log row -----------------------------------------
+# log.tsv stays the one source every reader uses (summary, page, widget,
+# calendar sync, Oura dedupe), so an edit is a rewrite of that one line and a
+# delete removes it. Nothing is lost: every change appends its before and after
+# lines to log-edits.jsonl, removed lines also go to log-retired.tsv (so a
+# laptop resending an old row cannot bring it back), and the first change of a
+# day copies the whole log to log.tsv.bak-edit-YYYYMMDD. Any change, an undo
+# included, can be undone once by its change id.
+#
+# A row's id is a hash of its bytes, plus its position among identical lines.
+# Rows need no migration and an id never changes while the row does not; an
+# edit returns the row's new id.
+LOG_EDITS_FILE = "log-edits.jsonl"
+LOG_RETIRED_FILE = "log-retired.tsv"
+LOG_LOCK_FILE = "log.lock"
+ROW_FIELDS = ("at", "movement", "reps", "where", "weight", "secs")
+
+
+def _state(name):
+    return os.path.join(STATE_DIR, name)
+
+
+def row_id(line, nth=0):
+    raw = line if nth == 0 else "%s\n%d" % (line, nth)
+    return hashlib.sha1(raw.encode("utf-8", "surrogateescape")).hexdigest()[:12]
+
+
+def _ids(lines):
+    seen = {}
+    out = []
+    for line in lines:
+        n = seen.get(line, 0)
+        seen[line] = n + 1
+        out.append(row_id(line, n) if line else None)
+    return out
+
+
+def row_dict(line, rid=None):
+    cols = (line.split("\t") + [""] * 6)[:6]
+    reps = cols[2]
+    return {
+        "id": rid,
+        "at": cols[0],
+        "movement": cols[1],
+        "reps": int(reps) if reps.isdigit() else (reps or None),
+        "where": cols[3] or None,
+        "weight": cols[4] or None,
+        "secs": int(cols[5]) if cols[5].isdigit() else None,
+    }
+
+
+class _LogLock:
+    """The lock record() and ingest take around an append (bin/gtg-lib.sh)."""
+
+    def __enter__(self):
+        import fcntl
+        os.makedirs(STATE_DIR, exist_ok=True)
+        self.fh = open(_state(LOG_LOCK_FILE), "a")
+        fcntl.flock(self.fh, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        import fcntl
+        fcntl.flock(self.fh, fcntl.LOCK_UN)
+        self.fh.close()
+
+
+def _read_lines():
+    try:
+        with open(_log_path(), "r", encoding="utf-8", errors="surrogateescape") as fh:
+            text = fh.read()
+    except FileNotFoundError:
+        text = ""
+    return [l for l in text.split("\n") if l != ""]
+
+
+def _write_lines(lines):
+    path = _log_path()
+    day = time.strftime("%Y%m%d")
+    bak = "%s.bak-edit-%s" % (path, day)
+    if os.path.exists(path) and not os.path.exists(bak):
+        import shutil
+        shutil.copy2(path, bak)
+    fd, tmp = tempfile.mkstemp(prefix=".log.tsv.", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as fh:
+            fh.write("".join(l + "\n" for l in lines))
+            fh.flush()
+            os.fsync(fh.fileno())
+        if os.path.exists(path):
+            os.chmod(tmp, os.stat(path).st_mode & 0o777)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _append(name, text):
+    path = _state(name)
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(-1, os.SEEK_END)
+            if fh.read(1) != b"\n":
+                text = "\n" + text  # a half-written line from a full disk
+    except OSError:
+        pass
+    with open(path, "a", encoding="utf-8", errors="surrogateescape") as fh:
+        fh.write(text)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def _changes():
+    out = []
+    try:
+        fh = open(_state(LOG_EDITS_FILE), "r", encoding="utf-8", errors="surrogateescape")
+    except FileNotFoundError:
+        return out
+    with fh:
+        for raw in fh:
+            try:
+                rec = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and isinstance(rec.get("change"), str):
+                out.append(rec)
+    void = {r["change"] for r in out if r.get("void")}
+    return [r for r in out if r["change"] not in void]
+
+
+def _gcal_id():
+    try:
+        with open(os.path.join(CONF_DIR, "plan.txt"), encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("GCAL_ID="):
+                    return line[len("GCAL_ID="):].strip()
+    except OSError:
+        pass
+    return ""
+
+
+def _summary_of(line):
+    """bin/gtg-lib.sh fmt_piece, so the calendar event is found by its title."""
+    cols = (line.split("\t") + [""] * 6)[:6]
+    out = cols[1]
+    if cols[2] and cols[2] != "skip":
+        out += " x" + cols[2]
+    if cols[5]:
+        d = int(cols[5]) if cols[5].isdigit() else 0
+        out += " %d min" % (d // 60) if d >= 60 and d % 60 == 0 else " %ss" % cols[5]
+    if cols[4]:
+        num = ""
+        for ch in cols[4]:
+            if ch.isdigit() or ch == ".":
+                num += ch
+            else:
+                break
+        out += " @ %s %s" % (num, cols[4][len(num):])
+    return out
+
+
+_CAL_QUEUE = []
+_CAL_COND = threading.Condition()
+
+
+def _calendar_worker():
+    while True:
+        with _CAL_COND:
+            while not _CAL_QUEUE:
+                _CAL_COND.wait()
+            old, new = _CAL_QUEUE.pop(0)
+        try:
+            _calendar_catch_up(old, new)
+        except Exception as err:  # never let one bad call stop the queue
+            sys.stderr.write("gtg-server: calendar catch-up failed: %s\n" % err)
+
+
+def _calendar_catch_up(old, new):
+    if not os.environ.get("GTG_NO_CALENDAR"):
+        cal = _gcal_id()
+        env = dict(os.environ, GTG_GCAL_ID=cal, GTG_CONF_DIR=CONF_DIR, GTG_STATE_DIR=STATE_DIR)
+        steps = [(old, ["--delete"]), (new, [])]
+        if old:
+            # Same title in the same minute is one event; if a live row still
+            # shares it, put it back after the delete.
+            key = (_summary_of(old), old[:16])
+            twin = next((l for l in _read_lines() if l != new
+                         and (_summary_of(l), l[:16]) == key), None)
+            if twin:
+                steps.append((twin, []))
+        for line, args in steps:
+            if not cal or not line:
+                continue
+            cols = (line.split("\t") + [""] * 6)[:6]
+            if cols[2] == "skip":
+                continue
+            proc = subprocess.run([os.path.join(HERE, "gtg-gcal")] + args +
+                                  [_summary_of(line), cols[0], cols[3]],
+                                  env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                  timeout=60, check=False)
+            if proc.returncode != 0:
+                sys.stderr.write("gtg-server: calendar %s failed for %s: %s\n" % (
+                    "delete" if args else "write", cols[0],
+                    (proc.stderr or b"").decode("utf-8", "replace").strip()[:200]))
+    if not os.environ.get("GTG_NO_PAGE"):
+        subprocess.run([PAGE, "--no-open"], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=60, check=False)
+
+
+def _after_change(old, new):
+    """Calendar and history page catch up in the background, one change at a
+    time and in order, so an edit then a delete cannot land reversed."""
+    with _CAL_COND:
+        if not getattr(_after_change, "started", False):
+            threading.Thread(target=_calendar_worker, daemon=True).start()
+            _after_change.started = True
+        _CAL_QUEUE.append((old, new))
+        _CAL_COND.notify()
+
+
+def _nth_index(lines, line, nth):
+    k = -1
+    for i, l in enumerate(lines):
+        if l == line:
+            k += 1
+            if k == nth:
+                return i
+    return None
+
+
+def _apply_locked(lines, action, old, new, old_nth=0, undoes=None, at_index=None):
+    """Swap one line; caller holds WRITE_LOCK and the log lock. old None
+    inserts (at at_index, else the end), new None removes."""
+    if old is not None:
+        i = _nth_index(lines, old, old_nth)
+        if i is None:
+            return None, "row changed since; nothing done"
+        if new is None:
+            del lines[i]
+        else:
+            lines[i] = new
+    else:
+        # A restored row goes back where it was, so ties on the same second
+        # (last weight, last reps) read as they did before the delete.
+        i = min(at_index if isinstance(at_index, int) and at_index >= 0 else len(lines), len(lines))
+        lines.insert(i, new)
+    rec = {
+        "change": secrets.token_hex(6),
+        "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "action": action,
+        "old": old,
+        "new": new,
+        "index": i,
+    }
+    if undoes:
+        rec["undoes"] = undoes
+    # Record first, then rewrite. A rewrite that fails voids its record, so
+    # an undo never acts on a change that did not happen.
+    if old is not None:
+        _append(LOG_RETIRED_FILE, old + "\n")
+    try:
+        _append(LOG_EDITS_FILE, json.dumps(rec, sort_keys=True) + "\n")
+        _write_lines(lines)
+    except BaseException:
+        try:
+            _append(LOG_EDITS_FILE, json.dumps({"change": rec["change"], "void": True}) + "\n")
+        except OSError:
+            pass
+        raise
+    rec = dict(rec, id=_ids(lines)[i] if new is not None else None)
+    _after_change(old, new)
+    return rec, ""
+
+
+def _locate(lines, rid):
+    """(line, nth) for an id, or (None, 0)."""
+    counts = {}
+    for line in lines:
+        n = counts.get(line, 0)
+        counts[line] = n + 1
+        if row_id(line, n) == rid:
+            return line, n
+    return None, 0
+
+
+def _norm_weight(raw):
+    if raw is None or (isinstance(raw, str) and raw.strip().lower() in ("", "bodyweight", "bw", "none")):
+        return ""
+    if isinstance(raw, bool) or not isinstance(raw, (str, int, float)):
+        return None
+    text = str(raw).strip().lower().replace(" ", "")
+    unit = "lb"
+    for suffix, u in (("lbs", "lb"), ("lb", "lb"), ("kgs", "kg"), ("kg", "kg")):
+        if text.endswith(suffix):
+            text, unit = text[: -len(suffix)], u
+            break
+    try:
+        val = float(text)
+    except ValueError:
+        return None
+    if not 0 < val < 10000:
+        return None
+    num = ("%d" % val) if val == int(val) else ("%g" % val)
+    return num + unit
+
+
+def _edited(line, body):
+    cols = (line.split("\t") + [""] * 6)[:6]
+    unknown = [k for k in body if k not in ROW_FIELDS]
+    if unknown:
+        return None, "unknown field(s): %s" % ", ".join(sorted(unknown))
+    if not body:
+        return None, "nothing to change; send one of " + ", ".join(ROW_FIELDS)
+    for k, v in body.items():
+        if isinstance(v, str) and ("\t" in v or "\n" in v or "\r" in v):
+            return None, "%s must not contain tabs or newlines" % k
+        if isinstance(v, str):
+            try:
+                v.encode("utf-8")
+            except UnicodeEncodeError:
+                return None, "%s is not valid text" % k
+    if "at" in body:
+        from datetime import datetime
+        at = body["at"]
+        try:
+            ok = isinstance(at, str) and datetime.strptime(at, "%Y-%m-%dT%H:%M:%S").strftime("%Y-%m-%dT%H:%M:%S") == at
+        except ValueError:
+            ok = False
+        if not ok:
+            return None, "at must be YYYY-MM-DDTHH:MM:SS"
+        cols[0] = at
+    if "movement" in body:
+        if not isinstance(body["movement"], str) or not body["movement"].strip():
+            return None, "movement must be a non-empty string"
+        cols[1] = body["movement"].strip()
+    if "reps" in body:
+        r = body["reps"]
+        if r is None or r == "":
+            cols[2] = ""
+        elif r == "skip" or (isinstance(r, int) and not isinstance(r, bool) and 0 <= r < 100000):
+            cols[2] = str(r)
+        else:
+            return None, "reps must be a whole number, \"skip\", or null"
+    if "where" in body:
+        if body["where"] not in ("home", "away"):
+            return None, "where must be home or away"
+        cols[3] = body["where"]
+    if "weight" in body:
+        w = _norm_weight(body["weight"])
+        if w is None:
+            return None, "weight must look like \"25 lb\", \"10 kg\", or null for bodyweight"
+        cols[4] = w
+    if "secs" in body:
+        s = body["secs"]
+        if s is None or s == "":
+            cols[5] = ""
+        elif isinstance(s, int) and not isinstance(s, bool) and 0 < s < 86400:
+            cols[5] = str(s)
+        else:
+            return None, "secs must be a whole number of seconds, or null"
+    return "\t".join(cols), ""
+
+
+def api_log_rows(query, body):
+    from datetime import date as _date, timedelta
+    day = q_first(query, "date")
+    raw_days = q_first(query, "days") or "1"
+    if not raw_days.isdigit() or not 1 <= int(raw_days) <= 60:
+        return 400, {"ok": False, "error": "days must be 1..60"}
+    if day is not None:
+        try:
+            _date.fromisoformat(day)
+        except ValueError:
+            return 400, {"ok": False, "error": "date must be YYYY-MM-DD"}
+        keep = lambda at: at[:10] == day
+    else:
+        since = (_date.today() - timedelta(days=int(raw_days) - 1)).isoformat()
+        keep = lambda at: at[:10] >= since
+    lines = _read_lines()
+    rows = [row_dict(l, i) for l, i in zip(lines, _ids(lines)) if keep(l.split("\t", 1)[0])]
+    rows.sort(key=lambda r: r["at"])
+    return 200, {"ok": True, "rows": rows}
+
+
+def api_log_edit(rid, body):
+    if not isinstance(body, dict):
+        return 400, {"ok": False, "error": "body must be a JSON object"}
+    with WRITE_LOCK, _LogLock():
+        lines = _read_lines()
+        line, nth = _locate(lines, rid)
+        if line is None:
+            return 404, {"ok": False, "error": "no row with that id"}
+        new, err = _edited(line, body)
+        if err:
+            return 400, {"ok": False, "error": err}
+        if new == line:
+            return 200, {"ok": True, "id": rid, "change": None, "unchanged": True,
+                         "row": row_dict(line, rid)}
+        rec, err = _apply_locked(lines, "edit", line, new, old_nth=nth)
+    if err:
+        return 409, {"ok": False, "error": err}
+    return 200, {"ok": True, "id": rec["id"], "change": rec["change"],
+                 "before": row_dict(line, rid), "row": row_dict(new, rec["id"])}
+
+
+def api_log_delete(rid):
+    with WRITE_LOCK, _LogLock():
+        lines = _read_lines()
+        line, nth = _locate(lines, rid)
+        if line is None:
+            return 404, {"ok": False, "error": "no row with that id"}
+        rec, err = _apply_locked(lines, "delete", line, None, old_nth=nth)
+    if err:
+        return 409, {"ok": False, "error": err}
+    return 200, {"ok": True, "change": rec["change"], "deleted": row_dict(line, rid)}
+
+
+def api_log_undo(query, body):
+    cid = as_dict(body).get("change")
+    if not isinstance(cid, str) or not cid:
+        return 400, {"ok": False, "error": "change is required"}
+    with WRITE_LOCK, _LogLock():
+        changes = _changes()
+        target = next((c for c in changes if c["change"] == cid), None)
+        if target is None:
+            return 404, {"ok": False, "error": "no change with that id"}
+        if any(c.get("undoes") == cid for c in changes):
+            return 409, {"ok": False, "error": "that change was already undone"}
+        rec, err = _apply_locked(_read_lines(), "undo", target.get("new"), target.get("old"),
+                                 undoes=cid, at_index=target.get("index"))
+    if err:
+        return 409, {"ok": False, "error": err}
+    restored = target.get("old")
+    return 200, {"ok": True, "change": rec["change"], "undid": cid, "id": rec["id"],
+                 "row": row_dict(restored, rec["id"]) if restored is not None else None}
+
+
+def api_log_changes(query, body):
+    raw = q_first(query, "limit") or "20"
+    if not raw.isdigit() or not 1 <= int(raw) <= 200:
+        return 400, {"ok": False, "error": "limit must be 1..200"}
+    changes = _changes()
+    undone = {c.get("undoes") for c in changes if c.get("undoes")}
+    out = []
+    for c in changes[-int(raw):][::-1]:
+        out.append({
+            "change": c["change"], "at": c.get("at"), "action": c.get("action"),
+            "undoes": c.get("undoes"), "undone": c["change"] in undone,
+            "old": row_dict(c["old"]) if c.get("old") else None,
+            "new": row_dict(c["new"]) if c.get("new") else None,
+        })
+    return 200, {"ok": True, "changes": out}
+
+
+def log_row_route(method, path, body):
+    """/api/log/<id> PATCH and DELETE. None when the path is not one."""
+    rest = path[len("/api/log/"):]
+    if "/" in rest or not rest:
+        return None
+    if len(rest) != 12 or any(ch not in "0123456789abcdef" for ch in rest):
+        return 404, {"ok": False, "error": "no row with that id"}
+    if method == "PATCH":
+        return api_log_edit(rest, body)
+    if method == "DELETE":
+        return api_log_delete(rest)
+    return 405, {"ok": False, "error": "use PATCH or DELETE"}
 
 
 def api_energy(query, body):
@@ -2252,6 +2736,9 @@ API = {
     ("GET", "/api/summary"): api_summary,
     ("GET", "/api/movements"): api_movements,
     ("POST", "/api/log"): api_log,
+    ("GET", "/api/log/rows"): api_log_rows,
+    ("GET", "/api/log/changes"): api_log_changes,
+    ("POST", "/api/log/undo"): api_log_undo,
     ("POST", "/api/off"): api_off,
     ("POST", "/api/on"): api_on,
     ("POST", "/api/route"): api_route,
@@ -2284,10 +2771,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         self.route("DELETE")
 
+    def do_PATCH(self):
+        self.route("PATCH")
+
     def route(self, method):
         path, query = split_path(self.path)
         kind, body = "EMPTY", {}
-        if method == "POST":
+        if method in ("POST", "PATCH"):
             kind, body = self.read_json()
             if kind == "TOO_BIG":
                 self.send_json(413, {"ok": False, "output": "", "error": "body too large"}, close=True)
@@ -2312,6 +2802,11 @@ class Handler(BaseHTTPRequestHandler):
             self.mcp(body)
             return
         handler = API.get((method, path))
+        if handler is None and path.startswith("/api/log/") and method in ("PATCH", "DELETE"):
+            routed = log_row_route(method, path, body)
+            if routed is not None:
+                self.send_json(*routed)
+                return
         if handler is None:
             self.send_json(404, {"ok": False, "output": "", "error": "not found"})
             return

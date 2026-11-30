@@ -130,6 +130,61 @@ curl -s "$BASE/api/summary?period=history&days=90" \
 
 `status` says where you are, the current pick, today's sets, and whether nudges are paused.
 
+## Fix or remove a logged set
+
+Use this when Ben says a set was wrong ("that was bodyweight", "delete the
+last dips"). Find the row, change only what he said, then tell him what changed
+and that it can be undone. Never delete to "clean up" on your own.
+
+List rows with their ids. `date=YYYY-MM-DD` for one day, or `days=N` (1..60,
+default 1 = today):
+
+```sh
+curl -s "$BASE/api/log/rows?date=2026-11-30" -H "Authorization: Bearer $TOKEN"
+# {"ok": true, "rows": [{"id": "3f9c0a1b2c4d", "at": "2026-11-30T08:45:56",
+#   "movement": "bulgarian split squats", "reps": 10, "where": "home",
+#   "weight": "5lb", "secs": null}, ...]}
+```
+
+An id is 12 hex characters. It stays the same while the row is unchanged; an
+edit gives the row a new id, returned as `id`.
+
+Edit with PATCH. Send only the fields to change: `reps` (whole number, `"skip"`,
+or null), `weight` (`"25 lb"`, `"10 kg"`, or null for bodyweight), `secs`
+(whole seconds or null), `movement`, `at` (`YYYY-MM-DDTHH:MM:SS`), `where`
+(`home` or `away`):
+
+```sh
+curl -s -X PATCH "$BASE/api/log/3f9c0a1b2c4d" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"weight": null}'
+# {"ok": true, "id": "<new id>", "change": "a1b2c3d4e5f6", "before": {...}, "row": {...}}
+```
+
+Sending values the row already has changes nothing (`"unchanged": true`).
+
+Delete:
+
+```sh
+curl -s -X DELETE "$BASE/api/log/3f9c0a1b2c4d" -H "Authorization: Bearer $TOKEN"
+# {"ok": true, "change": "b2c3d4e5f6a1", "deleted": {...}}
+```
+
+Undo any change (an undo too) by its `change` id, once:
+
+```sh
+curl -s -X POST "$BASE/api/log/undo" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"change": "b2c3d4e5f6a1"}'
+# {"ok": true, "change": "<undo's own id>", "undid": "b2c3d4e5f6a1", "id": "...", "row": {...}}
+```
+
+`GET /api/log/changes?limit=20` lists recent changes, newest first, with
+`undone` marked. Errors: 400 bad field or value, 404 unknown row or change, 409
+when the row changed since (nothing is done) or the change was already undone.
+
+Edits and deletes rewrite the log itself, so summary, history, the widget, the
+Oura import and the calendar all follow. Nothing is lost: the hub keeps every
+before/after line in `log-edits.jsonl` and a same-day copy of the log.
+
 ## Nudges off and on
 
 ```sh
