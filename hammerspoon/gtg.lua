@@ -295,9 +295,10 @@ end
 -- you answer it. And memory logged about none of them: two or three sets most
 -- mornings, and the log shows almost nothing before the first nudge.
 --
--- So it asks. ONE box, the whole morning in one line: "and" between sets,
--- and each set may carry its own @time. It used to ask again after every
--- entry until you said that was all, and that second box was the complaint.
+-- The menu item asks, when you choose it. ONE box, the whole morning in one
+-- line: "and" between sets, and each set may carry its own @time. It used to
+-- ask again after every entry until you said that was all, and that second
+-- box was the complaint.
 -- The line is handed over whole, as ONE argument: the CLI pulls the @times
 -- off itself, and it is the only thing that should, since a multi-word time
 -- ("yesterday 7am") needs the same longest-prefix rule the terminal uses.
@@ -324,8 +325,9 @@ local function catchUp(reason)
   refresh()
 end
 
--- The moment to ask is the first unlock after a long gap: that is sitting
--- down. Pure, so it can be checked from the command line:
+-- A long gap, or a new calendar day, inside 6:00–22:00. Pure, so it can be
+-- checked from the command line. Unlock does not open a box from this; the
+-- menu item does, whenever you choose it.
 --   hs -c 'return gtgBar.wantsCatchUp(os.time() - 3*3600, os.time())'
 --
 -- ponytail: the hours are fixed at 6..22 rather than read from the plan. The
@@ -341,12 +343,12 @@ function M.wantsCatchUp(since, now)
 end
 
 -- When the screen went away. Set on lock or sleep, read and cleared on the
--- unlock that follows. Only an UNLOCK asks: a wake with the screen still
--- locked would put the box behind the lock screen.
+-- unlock that follows. The catch-up box is the menu item "Log what I did
+-- before sitting down…", and only that item opens it.
 --
--- ponytail: a Mac that sleeps without locking never unlocks, so it never
--- asks. Fine here, where the lock is on; a lock-free setup would need
--- screensDidWake as a second trigger.
+-- ponytail: a Mac that sleeps without locking never unlocks. Fine here,
+-- where the lock is on; a lock-free setup would need screensDidWake as a
+-- second trigger.
 local awayFrom = nil
 local function onPower(ev)
   local w = hs.caffeinate.watcher
@@ -356,15 +358,8 @@ local function onPower(ev)
     local since = awayFrom
     awayFrom = nil
     if M.wantsCatchUp(since, os.time()) then
-      local mins = math.floor((os.time() - since) / 60)
-      local why = string.format("back after %dh%02dm", math.floor(mins / 60), mins % 60)
-      -- A beat after the unlock, so the box lands on a settled screen. The
-      -- snapshot is refreshed FIRST and the box is skipped while the nudges
-      -- are off: "stop sending me these things" means this box too, and a
-      -- cached answer from before the pause would have shown it anyway.
-      hs.timer.doAfter(15, function()
-        fetch(function() if not snap.paused then catchUp(why) end end)
-      end)
+      -- "Before you sat down?" used to open itself here, a beat after unlock,
+      -- unless the nudges were paused. That automatic box was the nuisance.
     end
   end
 end
