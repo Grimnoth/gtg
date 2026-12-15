@@ -147,8 +147,7 @@ A word starting with a digit is read as a stretch of time, never as a reason.
 
 A day off is not a day of nudges ignored, so `gtg fires` counts them apart:
 they land in the `skipped:` line as `turned off`, and never in the `no answer`
-share. The pause also silences the menu bar's "Before you sat down?" box on
-the next unlock. "Stop sending me these things" means that one too.
+share.
 
 ## Sets you did before you sat down
 
@@ -156,14 +155,14 @@ The nudge can only ever stamp the moment you answer it, so a round done in the
 kitchen at seven had nowhere to go. A leading `@time` fixes that, and composes
 with every other form.
 
-And the menu bar **asks**. Most mornings hold two or three sets before the
-first unlock, and the log showed almost none of them: by the time the computer
-was open they were forgotten. So the first unlock after two hours away, or
-after a night, opens a box titled "Before you sat down?". One box, the whole
-morning in one line: `@7:15 pull-ups x5 and @7:40 ring dips x5 and dead hang
-30s`. It used to ask again after every entry until you said that was all, and
-that second box was the complaint. Every showing is stamped into the nudge
-log, so `gtg fires` reports how much it catches.
+The menu item **Log what I did before sitting down…** opens one box titled
+"Before you sat down?". Most mornings hold two or three sets before the first
+unlock, and the log showed almost none of them. One box, the whole morning in
+one line: `@7:15 pull-ups x5 and @7:40 ring dips x5 and dead hang 30s`. It
+used to ask again after every entry until you said that was all, and that
+second box was the complaint. Every showing is stamped into the nudge log, so
+`gtg fires` reports how much it catches. The first unlock after two hours
+away, or after a night, leaves the box closed.
 
 ```sh
 gtg @8am 10 ring crunches
